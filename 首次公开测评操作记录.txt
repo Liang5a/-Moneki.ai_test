@@ -1,0 +1,245 @@
+================================================================================
+首次公开测评操作记录
+================================================================================
+
+记录时间：2026-12-07
+阶段：第一轮 · 阶段一（了解情况 + 跑通基准）
+操作目标：在未修改任何业务代码的前提下，把 starter 服务跑起来，用公开题库
+          跑一次公开测评，拿到基准分，作为后续所有修复的对照点。
+
+
+--------------------------------------------------------------------------------
+一、环境准备
+--------------------------------------------------------------------------------
+
+作业 README 要求 Python 3.12。本机原状：
+  - 默认 python：3.13.5（Anaconda，D:\anaconda_install_location\python.exe）
+  - 系统另有 Python 3.10.9（winget 安装）
+  - 没有 Python 3.12
+
+处理：
+  1. 修复了 conda 清华镜像里失效的 pkgs/pro channel（conda config --remove ...）。
+  2. 用 conda 在专用环境 zhimiao-py312 中装好 Python 3.12.16。
+  3. 用该环境的 pip 安装 starter/requirements.txt 中的依赖：
+       fastapi / uvicorn / httpx / pytest
+
+后续 PowerShell 中的标准调用方式（已在本机验证可行）：
+  F:
+  cd "F:\实习\实习入面及专项面试\上海智富喵科技\代码操作区（非实际上传区）\version 0"
+  conda activate zhimiao-py312
+  python --version    # 应显示 Python 3.12.16
+
+注意：脚本化调用时（例如 AI 助手的 Shell 工具每次起新进程），
+      conda activate 不一定生效，需改用：
+        conda run -n zhimiao-py312 python ...
+      效果等价。
+
+
+--------------------------------------------------------------------------------
+二、第一次运行：pytest 单元/接口冒烟测试
+--------------------------------------------------------------------------------
+
+运行位置：version 0/starter/
+运行命令：python -m pytest tests -q
+
+实际输出（关键部分）：
+  .................                [100%]
+  ========== warnings summary ===========
+  tests/test_api.py::test_health_ok
+    ... StarletteDeprecationWarning: Using `httpx` with `starlette.testclient`
+        is deprecated; install `httpx2` instead.
+  17 passed, 1 warning in 1.05s
+
+结果解读：
+  - 17 个用例全部通过。
+  - 但 conftest.py 中通过 retriever_module.Retriever.search = fake_search
+    把真实检索整体替换成了"永远返回 KB-013 一条命中"的假实现，所以：
+      * pytest 全绿只证明"接口壳子是好的"（HTTP 200、字段类型对、字段非空）
+      * pytest 全绿不证明"检索命中正确、metrics 数字正确、清洗规则正确"
+  - 这一点与交接文档 HANDOVER.md 自称"测试全绿"是一致的，但覆盖范围有限。
+
+本机未把 pytest 输出落盘。如需留档，可用：
+  python -m pytest tests -q > pytest_output.txt 2>&1
+
+
+--------------------------------------------------------------------------------
+三、第二次运行：uvicorn 启动真实服务
+--------------------------------------------------------------------------------
+
+运行位置：version 0/starter/
+运行命令：python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+
+实际输出（关键部分）：
+  INFO:     Started server process [33436]
+  INFO:     Waiting for application startup.
+  INFO:     Application startup complete.
+  INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+
+后续出现的几条 404：
+  INFO:     127.0.0.1:58680 - "GET / HTTP/1.1" 404 Not Found
+  INFO:     127.0.0.1:58680 - "GET /@vite/client HTTP/1.1" 404 Not Found
+
+结果解读：
+  - 服务正常起在 8000 端口，主入口 FastAPI app 加载成功。
+  - 上面的 404 是 IDE/浏览器插件（Vite 客户端探测）打到根路径产生的，
+    与本任务四个评测接口无关，可忽略。
+  - 注意：与 pytest 不同，这个进程里跑的是真实 Retriever / DataTools，
+    不会走 conftest.py 的 mock，所以下面的公开测评才是真实水平的体现。
+
+
+--------------------------------------------------------------------------------
+四、第三次运行：公开测评（关键一步）
+--------------------------------------------------------------------------------
+
+运行位置：version 0/（项目根目录）
+运行命令：
+  python eval/run_eval.py --base-url http://localhost:8000 ^
+                          --questions eval/public_questions.jsonl
+
+说明：
+  - eval/run_eval.py 只依赖 Python 标准库，任何 Python 3.10+ 都能跑，
+    不必须走 zhimiao-py312 环境。
+  - 脚本会逐题串行请求刚才起好的 uvicorn 服务（http://localhost:8000），
+    按题库里写明的 expect 字段逐条核对回答。
+  - 脚本会在当前工作目录自动生成 report.json 与 report.md 两个文件，
+    每次跑都会覆盖。这两个文件是评测脚本的产品，不是 starter 写的，
+    也不是手写的。
+
+实际总分：
+  7.00 / 22.00（31.8%），7 题全绿 / 共 22 题。
+
+分类别：
+  指标接口 metrics    2.00 /  6.00   33.3%   （M04、M05 通过）
+  检索质量 retrieval  5.00 / 15.00   33.3%   （R06、R07、R09、R12、R14 通过）
+  健康检查 health     0.00 /  1.00    0.0%   （N01 未通过）
+
+/api/health 实际快照（节选自 report.md）：
+  status             = ok
+  llm_mode           = mock
+  kb_docs            = 36         （期望 35）
+  kb_chunks          = 25
+  valid_sales_rows   = 17839      （期望 18168，差 -329）
+  today              = 2026-09-01
+  data_period        = 2026-05-01 ~ 2026-08-31
+  cleaning_report:
+    raw_rows         = 18506
+    removed:
+      1_unparseable_date         = 8
+      2_empty_amount             = 150
+      3_qty_le_zero              = 30
+      4_store_not_in_stores      = 10
+      5_product_not_in_products  = 40
+      6_duplicate_row            = 429
+    kept_rows         = 17839
+    kept_sales_rows   = 17802
+    kept_refund_rows  = 37
+
+
+--------------------------------------------------------------------------------
+五、22 题逐题结果（首次基准）
+--------------------------------------------------------------------------------
+
+  题号   类别        得分/满分   备注
+  ----   ---------   ---------   ------------------------------------------
+  M01    metrics     0.00/1.00   6 月整体。net_revenue/orders/qty 偏少，
+                                  aov 偏低，refund_amount=0（应 711）
+  M02    metrics     0.00/1.00   7 月 S02。同上问题，refund_amount=0（应 214）
+  M03    metrics     0.00/1.00   8 月 P21。net/orders/qty 偏少，aov 偏高
+  M04    metrics     1.00/1.00   6-18 单日 S02+P06 过滤。通过
+  M05    metrics     1.00/1.00   9 月空区间。全 0，aov=null。通过
+  M06    metrics     0.00/1.00   S03 daily。2026-06-12 的 net/aov 对不上
+  R01    retrieval   0.00/1.00   期望 KB-013，实际 top5 没有
+  R02    retrieval   0.00/1.00   期望 KB-040，实际 top5 没有
+  R03    retrieval   0.00/1.00   期望 KB-062（旧 OA txt），实际 top5 没有
+  R04    retrieval   0.00/1.00   期望 KB-022（英文邮件），实际 top5 没有
+  R05    retrieval   0.00/1.00   期望 KB-061（FAQ.html），实际 top5 没有
+  R06    retrieval   1.00/1.00   期望 KB-001，命中
+  R07    retrieval   1.00/1.00   期望 KB-023（2026 年 618），命中
+  R08    retrieval   0.00/1.00   期望 KB-011（储值 v2），实际 top5 没有
+  R09    retrieval   1.00/1.00   期望 KB-003（别名词典），命中
+  R10    retrieval   0.00/1.00   期望 KB-029（8 月例会纪要），实际 top5 没有
+  R11    retrieval   0.00/1.00   期望 KB-028（冷萃乌龙茶），实际 top5 没有
+  R12    retrieval   1.00/1.00   期望 KB-020 或 KB-051，命中
+  R13    retrieval   0.00/1.00   期望 KB-026 或 KB-053，top5 一个都没有
+  R14    retrieval   1.00/1.00   期望 KB-027 或 KB-052，命中
+  R15    retrieval   0.00/1.00   期望 KB-014（员工折扣），实际 top5 没有
+  N01    health      0.00/1.00   kb_docs 36≠35；valid_sales_rows 17839≠18168
+
+
+--------------------------------------------------------------------------------
+六、初步根因分析（仅根据 report.md，未改任何代码）
+--------------------------------------------------------------------------------
+
+【集群 A · 影响 R01/R02/R03/R04/R05/R08/R10/R11/R13/R15 + N01，共 11 题】
+现象：检索 top5 反复出现同一组文档 ["KB-001","KB-003","KB-020","KB-021","KB-023"]，
+      期望命中的 KB-011/013/014/022/028/029/040/061/062 都不在 top5。
+health 同时显示 kb_docs=36（实际目录里就是 36 个文件，含一个无 KB 编号的
+README.md），kb_chunks=25 —— 35 篇带 KB 编号的文档只切出了 25 个片段，
+说明索引构建阶段就丢了不少文档/段落。
+初步怀疑位置：starter/kbqa/index.py（load_index）、starter/kbqa/chunker.py。
+其他可能：starter/kbqa/loader.py 对 .txt/.html 的解析、KB-062 的 GBK 编码。
+
+【集群 B · 影响 M01/M02，refund_amount 字段】
+现象：M01 期望 refund_amount=711，M02 期望 214，实际都返回 0。
+但 cleaning_report 显示 kept_refund_rows=37（清洗表里退款行还在），
+说明数据没丢，是查询时没查。
+初步怀疑位置：starter/kbqa/tools.py 的 query_metrics()，
+      SQL 第二列被硬写成 0（不是真正的退款金额聚合），
+      然后又通过 yuan(-refund_cents) 返回，结果永远是 0。
+
+【集群 C · 影响 M01/M02/M03/M06，net_revenue/orders/qty 偏少】
+现象：6/7/8 月各题的 net_revenue、orders、qty 都比期望小一些。
+health 同时显示 valid_sales_rows=17839，比期望的 18168 少 329 行。
+初步怀疑位置：starter/kbqa/cleaning.py 的 clean_rows()，
+      六条清洗规则中可能有规则过严（误删了本不该删的行），
+      或去重逻辑（按 order_id 去重）粒度不对。
+
+【集群 D · 影响 M01/M02/M03/M06，aov 客单价】
+现象：M01 期望 36.8 实际 36.48，M02 期望 46.54 实际 46.08，M06 期望 31.19
+      实际 30.37。aov 整体偏低，且 orders 数量也偏少。
+初步怀疑位置：starter/kbqa/tools.py 的 query_metrics() 第 103 行
+      aov = round2(Decimal(net_cents) / 100 / orders) if orders else None
+      其中 orders 来自 COUNT(*)（明细行数），不是 COUNT(DISTINCT order_id)
+      （订单数）。一笔订单买多件商品时会被算成多单，从而把客单价摊薄。
+      具体口径需对照 knowledge_base/handbook/KB-001_指标口径手册_v3.md。
+
+【集群 E · N01 的 kb_docs 偏差】
+现象：实际 36，期望 35。
+初步怀疑位置：starter/kbqa/service.py 的 health() 里
+      kb_docs = sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())
+      直接数文件总数，没过滤掉 README.md 这类无 KB 编号的说明文件。
+      契约要求 kb_docs 是"实际进入索引的文档数"，不是目录里的文件数。
+
+
+--------------------------------------------------------------------------------
+七、产物清单
+--------------------------------------------------------------------------------
+
+自动生成（评测脚本输出，每次跑评测会覆盖）：
+  version 0/report.json
+  version 0/report.md
+
+本文件（手动整理）：
+  version 0/首次公开测评操作记录.txt
+
+服务运行时产物（rebuild 生成，不入库也行）：
+  version 0/starter/var/clean.db         （清洗后的销售表）
+  version 0/starter/.cache/index.json    （检索索引缓存）
+
+未落盘的终端输出：
+  pytest 输出（17 passed, 1 warning in 1.05s）—— 已在本记录文件第二节文字描述
+  uvicorn 启动日志 —— 已在本记录文件第三节文字描述
+
+
+--------------------------------------------------------------------------------
+八、下一步计划（尚未开始）
+--------------------------------------------------------------------------------
+
+1. 读 knowledge_base/handbook/KB-001_指标口径手册_v3.md，确认清洗规则、
+   净营业额口径、退款口径、aov 分母（订单数 vs 明细行数）的成文定义。
+2. 读 starter/kbqa/index.py、chunker.py、loader.py，搞清楚为什么 35 篇文档
+   只切出 25 个片段；确认 .txt（GBK）、.html 的解析路径。
+3. 按"互相遮挡"的提示，先修影响面最大的集群 A（索引/检索），再修 metrics 集群。
+   每修一处都跑一次 run_eval.py，记录 report.md 的变化。
+4. 把上述每一个根因写进 DEBUG_LOG.md（现象 / 假设 / 验证 / 根因 / 修复 /
+   回归测试），并把 AI 给出过的错误诊断也一并写进"AI 用法"一节。

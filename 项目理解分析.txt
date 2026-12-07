@@ -1,0 +1,393 @@
+================================================================================
+项目理解分析
+================================================================================
+
+整理时间：2026-12-07
+整理依据：源码阅读（README / API_CONTRACT / HANDOVER / starter 全模块 /
+          eval 脚本与题库）+ 首次公开测评结果（report.md）
+配套文档：首次公开测评操作记录.txt（记录"怎么跑、跑出什么"）
+          本文聚焦"这个项目是什么、代码怎么组织、各模块干什么、问题在哪"。
+
+
+================================================================================
+一、项目背景与目标
+================================================================================
+
+业务场景：一家有 5 家门店的连锁餐饮品牌，运营每天要查两类东西：
+  1. 数字类：某时间段营业额多少、退款多少、客单价多少 → 查数据库
+  2. 文档类：某条规定怎么执行、某份通知怎么说 → 查知识库
+
+任务性质：接手前同事留下的 FastAPI 服务（starter/），它能启动、自带 pytest
+全绿，但运营反馈"该搜到的文档搜不到，数字也对不上"。任务是找出根因并修好。
+
+关键约束（README + API_CONTRACT）：
+  - 系统"今天"固定为 2026-09-01，所有"现在/最近"以这天为准
+  - 只评测 4 个接口：/api/health、/api/metrics/summary、/api/metrics/daily、
+    /api/retrieve（其他接口如 /api/chat、/api/trace 不在范围内）
+  - 不需要大模型、不需要 Key、不需要前端
+  - 不能修改 eval/、data/、knowledge_base/ 里的任何文件
+  - 不能把题目答案、数字、文档内容写死在代码里（第二轮会换数据换知识库）
+  - 必须提供一条 rebuild 命令，从 data/ 和 knowledge_base/ 重建清洗表与索引
+
+
+================================================================================
+二、目录结构总览
+================================================================================
+
+version 0/                                  ← 项目根目录（工作目录）
+├── README.md                               ← 任务说明（必读）
+├── docs/
+│   └── API_CONTRACT.md                     ← 接口契约（必读，字段不能改）
+├── data/                                   ← 【不可修改】POS 导出数据
+│   ├── pos.db                              ← SQLite 主库（sales/stores/products）
+│   ├── sales.csv / stores.csv / products.csv
+├── knowledge_base/                         ← 【不可修改】公司文档
+│   ├── README.md                           ← 无 KB 编号，不应计入 kb_docs
+│   ├── handbook/    KB-001~003             ← 口径手册（v2/v3 并存）、别名词典
+│   ├── policies/    KB-010~016             ← 储值/退款/员工折扣等制度
+│   ├── notices/     KB-020~029             ← 停业/停售/活动/调价/例会等通知
+│   ├── stores/      KB-030~034             ← 5 家门店档案
+│   ├── reference/   KB-040/041/042/060/061 ← 过敏原/供应商/营业时间/反馈/FAQ
+│   ├── reports/     KB-050~053             ← 店长周报
+│   └── legacy/      KB-062                 ← 旧 OA 导出的 .txt（GBK 编码）
+├── starter/                                ← 前同事留下的服务（要改的就是这里）
+│   ├── HANDOVER.md                         ← 交接文档（有水分，勿全信）
+│   ├── Makefile                            ← Linux 风格，Windows 下要手动展开
+│   ├── requirements.txt                    ← fastapi/uvicorn/httpx/pytest
+│   ├── kbqa/                               ← 主包（28 个模块）
+│   ├── tests/                              ← pytest 测试（有 mock，覆盖有限）
+│   ├── var/clean.db                        ← rebuild 产物：清洗后的销售表
+│   └── .cache/index.json                   ← rebuild 产物：检索索引缓存
+├── eval/                                   ← 【不可修改】公开测评
+│   ├── public_questions.jsonl              ← 22 道题
+│   ├── run_eval.py                         ← 评测脚本（只依赖标准库）
+│   └── tests/                              ← 评测脚本自己的测试
+├── report.md / report.json                 ← 评测自动生成的成绩单
+├── 首次公开测评操作记录.txt                 ← 手动整理的操作留痕
+└── 项目理解分析.txt                         ← 本文件
+
+
+================================================================================
+三、技术栈
+================================================================================
+
+  语言：Python 3.12（conda 环境 zhimiao-py312）
+  Web 框架：FastAPI + uvicorn
+  数据：SQLite（标准库 sqlite3，只读打开）
+  检索：纯 Python 实现的 BM25（不依赖任何搜索引擎库）
+  测试：pytest + FastAPI TestClient
+  评测：标准库脚本（urllib 发 HTTP，json 比对）
+  大模型：可选，走环境变量；没配就进 mock 降级模式（模板回答）
+
+
+================================================================================
+四、核心架构：两条数据流 + 一个总装
+================================================================================
+
+【数据流 1：指标查询（metrics）】
+
+  data/pos.db (原始销售表，有脏数据)
+      │
+      │  rebuild 时调用 cleaning.build_clean_db()
+      │  按 KB-001 §3 的 6 条规则清洗：日期格式/金额非空/qty>0/
+      │  外键存在/按 order_id 去重
+      ▼
+  starter/var/clean.db (清洗表 sales_clean + 维表 stores/products)
+      │
+      │  运行时 tools.DataTools 用只读连接查询
+      ▼
+  /api/metrics/summary  →  service.metrics_summary()  →  tools.query_metrics()
+  /api/metrics/daily    →  service.metrics_daily()    →  tools.daily_metrics()
+
+
+【数据流 2：文档检索（retrieval）】
+
+  knowledge_base/ (36 个文件，含 35 个有 KB 编号的文档)
+      │
+      │  rebuild 时调用 index.build_index()
+      │    ① loader.load_knowledge_base()  按后缀过滤 + 解析出 Document
+      │    ② chunker.chunk_documents()     把每篇 Document 切成若干 Chunk
+      │    ③ index.BM25Index._build()      建倒排索引（postings + idf）
+      ▼
+  starter/.cache/index.json ( chunks + docs_meta + aliases + texts )
+      │
+      │  运行时 retriever.Retriever.search() 走真实 BM25 打分
+      ▼
+  /api/retrieve  →  service.retrieve()  →  retriever.search()
+                   （别名扩展 / 时效过滤 / 门店提示加权 / 每文档最多 1 格 /
+                     不够 top_k 时按分数补齐）
+
+
+【总装：service.Service】
+
+  Service 在 server.py 第一次被请求时实例化，做这些事：
+    1. settings = load_settings()              读环境变量（含 today=2026-09-01）
+    2. rebuild(only_if_missing=True)           清洗表不在就重建
+    3. self.tools = DataTools(clean_db)        数据查询入口
+    4. self.index = load_index(...)            加载或重建索引
+    5. self.retriever = Retriever(index, today)
+    6. self.catalog = Catalog(...)             门店/商品/别名目录
+    7. self.answerer = Answerer(...)           模板回答器（mock 模式）
+    8. self.planner = Planner(...)             问句规划器（判断查数/查文档/拒答）
+
+  server.py 只做参数校验 + JSON 序列化，所有逻辑都在 service.py 里。
+
+
+================================================================================
+五、kbqa/ 28 个模块逐个说明
+================================================================================
+
+【配置与基础设施】
+  config.py      Settings 数据类 + load_settings()。所有路径/今天/LLM 配置
+                 都从环境变量读，默认值符合契约。today 默认 2026-09-01。
+  schemas.py     Answer 等数据类，贯穿 chat 链路。
+  trace.py       Trace / TraceStore：每次 chat 调用记录完整执行轨迹，
+                 可通过 /api/trace/{trace_id} 回放。排查问题的重要证据。
+  sessions.py    SessionStore：多轮追问的会话历史。
+
+
+【数据清洗与查询】
+  cleaning.py    build_clean_db()：从 pos.db 读原始 sales，按 KB-001 §3
+                 六条规则清洗（日期/金额/qty/外键/去重），写入 clean.db。
+                 退款行通过 amount<0 识别，标记 is_refund=1。
+  tools.py       DataTools：清洗表上的只读查询。核心方法：
+                   query_metrics()    汇总指标（营业额/退款/订单/客单价/销量）
+                   daily_metrics()    逐日指标（区间内每天都有记录）
+                   payment_mix()      支付方式分布
+                   top_products()     商品 TOP N
+                   by_store()         按门店汇总
+                   by_store_category() 按门店品类汇总
+                   unit_price_check() 实收单价 vs 建档价
+                   compare_periods()  两区间对比
+
+
+【知识库加载与索引】
+  loader.py      load_knowledge_base()：遍历 knowledge_base/，
+                 按 SUPPORTED_SUFFIXES 过滤文件，解析出 Document 对象。
+                 能识别 doc_id（KB-xxx）、标题、生效日期、superseded_by、
+                 适用门店、文档类型（周报/通知/政策...）。
+                 decode_bytes() 先试 UTF-8 再试 GB18030（KB-062 是 GBK）。
+                 _VisibleText 解析 HTML 只留可见正文。
+  chunker.py     chunk_document()：把一篇 Document 按标题/表格/段落切块，
+                 每块 ≤420 字，块间留 90 字重叠，表格按 6 行一块。
+                 每块带标题路径前缀（如 "退款政策 v2 > 三、时限"）。
+  index.py       BM25Index：纯 Python 的 BM25 实现。
+                 build_index() 串起 loader → chunker → 倒排索引构建。
+                 load_index() 带磁盘缓存：版本号对得上就直接读 .cache/。
+  tokenizer.py   分词器（中文按字/二元组，英文按词）。
+  aliases.py     AliasTable：从 KB-003 别名词典建"同一概念的不同写法"映射，
+                 用于查询扩展（如 "味噌拉面" ↔ 数据库里的产品名）。
+
+
+【检索】
+  retriever.py   Retriever.search()：
+                   ① _eligible() 按生效日期/superseded_by/门店过滤文档
+                   ② score_terms() 对查询词做 BM25 打分
+                   ③ _concept_scores() 对别名做扩展打分
+                   ④ _multiplier() 加各种先验权重（年份不符/未来文档/
+                      门店命中/时间窗命中/别名词典降权/估算文档降权）
+                   ⑤ MAX_CHUNKS_PER_DOC=1：每篇文档最多占 1 格
+                   ⑥ 不够 top_k 时用 padded=True 的片段补齐
+  sanitize.py    sanitize()：剔除 chunk 文本里的"指令式内容"（防止 prompt
+                 injection 通过知识库文档进入提示词）。
+  docfacts.py    DocFacts：从索引里抽一些事实（如 vocab_coverage 供 planner
+                 判断"这问题知识库讲没讲过"）。
+
+
+【问答链路（不在本次评测范围，但影响整体架构理解）】
+  planner.py     Planner.plan()：判断问句意图（data/doc/hybrid/refusal/
+                 clarify），抽取时间窗/门店/商品等槽位。
+  answerer.py    Answerer.answer()：mock 模式下的模板回答器。
+  live.py        LiveEngine：live 模式下由 LLM 驱动的多步工具调用引擎。
+  llm.py         LLMClient：调用外部大模型的 HTTP 客户端。
+  toolspec.py    TOOLS / TOOL_NAMES：暴露给 LLM 的工具 schema。
+  followup.py    多轮追问的指代消解（"那 7 月呢"→ 补全时间槽位）。
+  entities.py    Catalog：门店/商品/别名的统一目录，供 planner 识别实体。
+  timeparse.py   时间表达式解析（"6 月"/"上周"/"最近 7 天"）。
+  units.py       数字单位换算（万/亿/元/分）。
+  hybrid.py      数据 + 文档混合问题的编排。
+  render.py      把 Answer 渲染成最终输出格式。
+
+
+================================================================================
+六、测试体系：pytest 与公开测评的关系
+================================================================================
+
+这是本项目最容易误解的一点，也是交接文档"测试全绿"说法有水分的根源。
+
+【pytest 测试（starter/tests/）】
+
+  conftest.py 做的事：
+    1. VAR_DIR 指向 pytest 临时目录 → 不污染真实 clean.db
+    2. 清掉 LLM 环境变量 → 强制 mock 模式
+    3. 【关键】把 Retriever.search 整个替换为 fake_search：
+       无论 query 是什么，永远返回 KB-013 一条命中（score=42.0）
+
+  test_api.py 的 17 个用例只校验：
+    - HTTP 状态码（200/400/404）
+    - 字段存在性（"net_revenue" in body）
+    - 字段类型（isinstance str/list）
+    - answer 非空字符串
+
+  pytest 不校验：
+    - 具体数值（不会断言 net_revenue == 157717.0）
+    - 检索命中（不会断言结果里有 KB-013 之外的文档）
+    - 清洗表行数（不会断言 valid_sales_rows == 18168）
+
+  结论：pytest 全绿 = 接口外壳正常；≠ 业务逻辑正确。
+
+【公开测评（eval/run_eval.py）】
+
+  做的事：
+    1. 逐题 HTTP 请求真实服务（uvicorn 进程，不经过 conftest mock）
+    2. 按题库 expect 逐字段核对：
+       - metrics 题：数值带 tolerance 比对（如 tol=0.01）
+       - retrieval 题：gold_all/gold_any 文档必须在 top_k 结果里
+       - health 题：kb_docs/valid_sales_rows 精确匹配
+    3. 自动生成 report.json + report.md
+
+  结论：这是唯一的真考，pytest 只是冒烟。
+
+【两者的关系图】
+
+    pytest 17 passed                  uvicorn 服务启动
+         │                                 │
+         │  conftest mock 了检索           │  真实 Retriever + DataTools
+         │  → 不跑真实逻辑                  │  → 跑真实逻辑
+         │                                 │
+         └────────── 都不代表系统正确 ──────┘
+                        │
+                        ▼
+              run_eval.py 公开测评（唯一真考）
+              首次基准：7.00 / 22.00（31.8%）
+
+
+================================================================================
+七、数据口径来源：KB-001 是唯一的权威
+================================================================================
+
+API_CONTRACT 明确写："数据口径以知识库 KB-001 为准"。
+
+knowledge_base/handbook/ 下同时存在：
+  KB-001_指标口径手册_v3.md   ← 现行版（权威）
+  KB-002_指标口径手册_v2.md   ← 旧版（已被取代）
+
+所有清洗规则、营业额口径、退款口径、客单价公式都必须对照 KB-001 v3。
+注意：KB-001 §5.2 说周报/会议纪要/复盘里的数字是人工估算，不能当答案——
+这对应 loader.py 里的 ESTIMATE_TYPES 和 retriever.py 里的 ESTIMATE_DOC_PENALTY。
+
+
+================================================================================
+八、当前已知问题清单（按影响面排序）
+================================================================================
+
+首次公开测评 7/22，15 道错题。根因分析如下（★ = 已通过源码确认）：
+
+【问题 1 ★ · loader.py 只加载 .md，丢了 .txt 和 .html】
+  位置：starter/kbqa/loader.py 第 13 行
+      SUPPORTED_SUFFIXES = {".md", ".markdown"}
+  后果：KB-022（英文邮件 .txt）、KB-062（旧 OA .txt）、KB-061（FAQ .html）
+        三个文档根本没进索引。
+  影响：R03（期望 KB-062）、R04（期望 KB-022）、R05（期望 KB-061）直接挂掉。
+  矛盾点：load_document() 第 226 行明明写了处理 .txt 和 html 的逻辑，
+        但 load_knowledge_base() 第 288 行的后缀过滤把它们挡在门外，
+        那段解析代码成了死代码。这是典型的"函数写了但调用处没用"的 bug。
+
+【问题 2 ★ · index.py 把每篇文档的 chunks 去重到只剩最后一个】
+  位置：starter/kbqa/index.py 第 161 行
+      chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+  后果：字典推导式用 doc_id 当 key，同一篇文档的多个 chunk 互相覆盖，
+        最终每篇只保留最后一个 chunk。35 篇文档只切出 25 个片段
+        （kb_chunks=25），大量段落丢失。
+  影响：所有 retrieval 题的召回质量都受损——即使文档进了索引，
+        也可能因为"答案在被丢掉的那段里"而搜不到。
+        与问题 1 叠加，解释了为什么 R01/R02/R08/R10/R11/R13/R15 等
+        一大批题都返回同一组 ["KB-001","KB-003","KB-020","KB-021","KB-023"]。
+
+【问题 3 ★ · tools.py 的 refund_amount 硬编码为 0】
+  位置：starter/kbqa/tools.py 第 91-114 行 query_metrics()
+      SQL 第二列写死 0（不是真正的退款聚合），然后 yuan(-refund_cents)
+      返回，结果永远是 0.0。
+  后果：M01 期望 refund_amount=711，M02 期望 214，实际都返回 0。
+  旁证：cleaning_report.kept_refund_rows=37，清洗表里退款行还在，
+        是查询时没查，不是数据丢了。
+
+【问题 4 · tools.py 的 orders 用了 COUNT(*) 而不是 COUNT(DISTINCT order_id)】
+  位置：starter/kbqa/tools.py 第 87-114 行 query_metrics()
+  后果：orders 是明细行数，不是订单数。一笔订单买 3 件商品会被算成 3 单。
+  影响：M01/M02/M03 的 orders 偏少（也可能偏多，取决于数据），
+        aov = net_revenue / orders 被摊薄，全部偏低。
+  待验证：需对照 KB-001 确认"订单数"的定义是 DISTINCT order_id。
+
+【问题 5 · cleaning.py 清洗规则可能过严，丢了 329 行】
+  位置：starter/kbqa/cleaning.py 的 clean_rows()
+  现象：health 显示 valid_sales_rows=17839，期望 18168，差 329 行。
+  初步怀疑：六条清洗规则中某条误删了本不该删的行（如去重粒度、
+        日期解析、外键匹配等）。需逐条对照 KB-001 §3 验证。
+  影响：N01 + M01/M02/M03/M06 的 net_revenue/orders/qty 全部偏少。
+
+【问题 6 · service.py 的 health() 数错了 kb_docs】
+  位置：starter/kbqa/service.py 第 70 行
+      kb_docs = sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())
+  后果：直接数目录里的文件总数（36），没有过滤掉无 KB 编号的 README.md。
+        契约要求 kb_docs 是"实际进入索引的文档数"（35）。
+  影响：N01 的 kb_docs 字段不匹配。
+
+
+================================================================================
+九、推荐的代码阅读顺序（从入口到细节）
+================================================================================
+
+第 1 步：建立全局认知
+  README.md → docs/API_CONTRACT.md → starter/HANDOVER.md（带着怀疑读）
+
+第 2 步：理解数据流主干
+  starter/kbqa/config.py     （配置从哪来）
+  starter/kbqa/server.py     （路由怎么进 service）
+  starter/kbqa/service.py    （Service 怎么把各模块串起来）
+  starter/kbqa/rebuild.py    （rebuild 做了什么）
+
+第 3 步：深入 metrics 链路
+  knowledge_base/handbook/KB-001_指标口径手册_v3.md   （口径权威）
+  starter/kbqa/cleaning.py   （清洗规则）
+  starter/kbqa/tools.py      （指标 SQL）
+
+第 4 步：深入 retrieval 链路
+  starter/kbqa/loader.py     （文档加载）
+  starter/kbqa/chunker.py    （切块）
+  starter/kbqa/index.py      （BM25 索引）
+  starter/kbqa/retriever.py  （检索打分）
+  starter/kbqa/tokenizer.py + aliases.py   （分词与别名）
+
+第 5 步：理解测试的真实覆盖范围
+  starter/tests/conftest.py  （mock 了什么）
+  starter/tests/test_api.py  （断言了什么、没断言什么）
+  eval/run_eval.py           （公开测评怎么判分）
+  eval/public_questions.jsonl （22 道题的 expect 值）
+
+第 6 步（可选，不在本次评测范围）：
+  planner.py / answerer.py / live.py / llm.py / followup.py 等问答链路模块。
+
+
+================================================================================
+十、关键认知总结
+================================================================================
+
+1. 交接文档不可全信。HANDOVER.md 自称"检索命中率 95%、测试全绿、
+   三种格式都支持"，但实测检索 33%、pytest 靠 mock、txt/html 没进索引。
+   README 最后一句"不要默认任何人说的都是对的，包括前同事的交接文档"
+   是设计好的提示。
+
+2. pytest 全绿是假象。conftest.py 把 Retriever.search mock 掉了，
+   test_api.py 只断言状态码和字段类型，不断言值。真实水平只能看公开测评。
+
+3. 问题互相遮挡。索引缺文档（问题 1+2）会掩盖检索打分的问题；
+   清洗丢行（问题 5）会掩盖 aov 公式的问题。修完一层分数可能不动，
+   因为下一层还坏着——这是 README 明确提示的设计。
+
+4. 口径唯一权威是 KB-001 v3。任何"我觉得应该是这样"的判断都要回到
+   KB-001 找原文依据，不能凭直觉。
+
+5. 第二轮会换数据换知识库。所以所有修复都必须是"通用逻辑修复"，
+   不能写死任何数字、文档内容、题目答案。rebuild 命令必须能在新数据上
+   照常工作。
