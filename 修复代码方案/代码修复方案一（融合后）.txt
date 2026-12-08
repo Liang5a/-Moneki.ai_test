@@ -137,38 +137,67 @@ Bug 编号与 report分析一.txt 严格对应，方便追溯根因分析。
      去重 key 就是代码里已经构造好的完整元组 key，不该再用 order_id 单独判断。
 
 
-Bug ⑤ + ⑥ tools.py refund_amount 硬编码 0 + orders 用 COUNT(*)
+(已经采纳)Bug ⑤ + ⑥ tools.py refund_amount 硬编码 0 + orders 用 COUNT(*)
 --------------------------------------------------
 文件：starter/kbqa/tools.py 第 91-114 行 query_metrics() 函数
 （两个 bug 在同一个 SQL 里，一起修）
 
-修改前代码：
-    row = self.conn.execute(
-        """
-        SELECT COALESCE(SUM(amount_cents), 0),
-               0,
-               COUNT(*),
-               COALESCE(SUM(qty), 0)
-        FROM sales_clean WHERE %s AND is_refund = 0
-        """
-        % where,
-        params,
-    ).fetchone()
-    net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+修改前代码（完整函数体）：
+    def query_metrics(self, start: str, end: str, store_id=None, product_id=None) -> dict:
+        where, params = self._where(start, end, store_id, product_id)
+        row = self.conn.execute(
+            """
+            SELECT COALESCE(SUM(amount_cents), 0),
+                   0,
+                   COUNT(*),
+                   COALESCE(SUM(qty), 0)
+            FROM sales_clean WHERE %s AND is_refund = 0
+            """
+            % where,
+            params,
+        ).fetchone()
+        net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+        aov = round2(Decimal(net_cents) / 100 / orders) if orders else None
+        return {
+            "start": start,
+            "end": end,
+            "store_id": store_id,
+            "product_id": product_id,
+            "net_revenue": yuan(net_cents),
+            "refund_amount": yuan(-refund_cents),   # ← 配套：因为 SQL 硬写 0，yuan(-0) 碰巧对
+            "orders": orders,
+            "aov": aov,
+            "qty": qty,
+        }
 
-修改后的代码：
-    row = self.conn.execute(
-        """
-        SELECT COALESCE(SUM(CASE WHEN is_refund = 0 THEN amount_cents ELSE 0 END), 0),
-               COALESCE(SUM(CASE WHEN is_refund = 1 THEN -amount_cents ELSE 0 END), 0),
-               COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END),
-               COALESCE(SUM(CASE WHEN is_refund = 0 THEN qty ELSE -qty END), 0)
-        FROM sales_clean WHERE %s
-        """
-        % where,
-        params,
-    ).fetchone()
-    net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+修改后的代码（完整函数体）：
+    def query_metrics(self, start: str, end: str, store_id=None, product_id=None) -> dict:
+        """营业额、退款、订单数、客单价、销量。客单价 = 营业额 ÷ 订单数。"""
+        where, params = self._where(start, end, store_id, product_id)
+        row = self.conn.execute(
+            """
+            SELECT COALESCE(SUM(amount_cents), 0),
+                   COALESCE(SUM(CASE WHEN is_refund = 1 THEN -amount_cents ELSE 0 END), 0),
+                   COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END),
+                   COALESCE(SUM(CASE WHEN is_refund = 0 THEN qty ELSE -qty END), 0)
+            FROM sales_clean WHERE %s
+            """
+            % where,
+            params,
+        ).fetchone()
+        net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+        aov = round2(Decimal(net_cents) / 100 / orders) if orders else None
+        return {
+            "start": start,
+            "end": end,
+            "store_id": store_id,
+            "product_id": product_id,
+            "net_revenue": yuan(net_cents),
+            "refund_amount": yuan(refund_cents),    # ← 配套改：SQL 第二列已取正，直接 yuan()
+            "orders": orders,
+            "aov": aov,
+            "qty": qty,
+        }
 
 原因：
   Bug ⑤ 硬编码 0：
@@ -180,10 +209,19 @@ Bug ⑤ + ⑥ tools.py refund_amount 硬编码 0 + orders 用 COUNT(*)
     导致 M01、M02、M03、M06 的 orders 字段和 aov 计算错误。
   修复思路：
     不再用 WHERE is_refund = 0 过滤，改为每个聚合函数内用 CASE WHEN 区分。
-    - net_revenue：只加 is_refund=0 的 amount_cents
-    - refund_amount：只加 is_refund=1 的 -amount_cents（退款金额取正）
-    - orders：只数 is_refund=0 的 DISTINCT order_id
-    - qty：销售加、退款减
+    - net_revenue：直接 SUM(amount_cents)，退款行 amount_cents 本身是负数，自动做到"销售加、退款减"。
+      实测验证：全表销售行 SUM=64161300，退款行 SUM=-326700，直接相加=63834600（638346 元），与 KB-001
+      手册口径"净营业额 = 销售行金额之和 + 退款行金额之和"完全一致。
+      ❌ 之前方案误写为 CASE WHEN is_refund=0 THEN amount_cents，会漏掉退款的 3267 元，已修正。
+    - refund_amount：SUM(CASE WHEN is_refund=1 THEN -amount_cents)，退款行 amount_cents=-1500 → 取反 +1500，
+      汇总后得到正的退款金额绝对值（如 326700 = 3267 元）。
+    - orders：COUNT(DISTINCT CASE WHEN is_refund=0 THEN order_id)，只数销售行独立订单，退款行不计入。
+    - qty：SUM(CASE WHEN is_refund=0 THEN qty ELSE -qty)，销售加、退款减 → 净销量。
+  附带改动（容易被遗漏）： yuan(-refund_cents) → yuan(refund_cents)
+    修前 refund_cents 来自 SQL 硬写的 0，yuan(-0) 碰巧等于正确值 0；
+    修后 SQL 第二列已取正数退款金额（退款行 amount_cents=-1500 → CASE 取反 +1500），
+    汇总后 refund_cents = 正数（如 326700）。若仍保留 yuan(-refund_cents)，
+    会得到负数退款金额（-3267.00），与 M01/M02 期望的正退款金额矛盾。
   注意：
     daily/by_payment/by_product 三个函数已经用了 COUNT(DISTINCT CASE WHEN is_refund=0 THEN order_id END)，
     只有 query_metrics 这个汇总函数漏了——这是 copy-paste 不一致导致的。
