@@ -21,9 +21,20 @@ B = 0.75
 
 
 def content_key(kb_dir: Path) -> str:
-    """缓存键：三个版本号拼起来哈希一下。改了切块或分词，键就变，缓存自动失效。"""
+    """缓存键：基于知识库文档文件+版本号。文档增删改或算法变时键必须变化。"""
     digest = hashlib.sha256()
     digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+    SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+    file_infos = []
+    for path in sorted(kb_dir.rglob("*")):
+        if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES:
+            stat = path.stat()
+            file_infos.append(
+                "%s|%d|%d" % (path.relative_to(kb_dir), stat.st_size, stat.st_mtime)
+            )
+    for info in sorted(file_infos):
+        digest.update(info.encode())
+        digest.update(b"\n")
     return digest.hexdigest()
 
 

@@ -1,0 +1,237 @@
+================================================================================
+代码修复方案二（针对首次公开测评结果分析一.txt中的8个问题）
+================================================================================
+
+分析时间：2026-12-07
+修复目标：解决首次公开测评7/22分（31.8%）的所有根因问题
+修复原则：按问题互相遮挡的顺序修复，确保每层修复效果不被下层bug掩盖
+
+--------------------------------------------------------------------------------
+问题1：content_key()完全忽略知识库文件内容
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/index.py 第23-27行
+
+【修改前代码】
+def content_key(kb_dir: Path) -> str:
+    """缓存键：三个版本号拼起来哈希一下。改了切块或分词，键就变，缓存自动失效。"""
+    digest = hashlib.sha256()
+    digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+    return digest.hexdigest()
+
+【修改后代码】
+def content_key(kb_dir: Path) -> str:
+    """缓存键：基于知识库内容+版本号。知识库文件变化时键必须变化。"""
+    digest = hashlib.sha256()
+    
+    # 1. 包含版本号（切块/分词算法变化时失效）
+    digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+    
+    # 2. 包含知识库文件信息（文件增删改时失效）
+    # 使用与loader.py相同的后缀过滤，确保一致性
+    SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+    
+    # 按路径排序，确保相同文件集合产生相同哈希
+    file_paths = []
+    for path in sorted(kb_dir.rglob("*")):
+        if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES:
+            # 使用相对路径，避免绝对路径差异影响
+            rel_path = str(path.relative_to(kb_dir))
+            # 包含路径、大小、修改时间
+            stat = path.stat()
+            file_paths.append(f"{rel_path}|{stat.st_size}|{stat.st_mtime}")
+    
+    # 排序后加入哈希，确保顺序一致性
+    for file_info in sorted(file_paths):
+        digest.update(file_info.encode())
+        digest.update(b"\n")
+    
+    return digest.hexdigest()
+
+【修复原因】
+1. 原函数完全忽略kb_dir参数，缓存键与知识库内容无关
+2. 违反了API契约§5第三条"索引必须能感知知识库的变化"
+3. 导致第二轮换数据时，索引仍然使用旧缓存
+4. 这是P0优先级修复，必须先修，否则其他修复都被旧缓存掩盖
+
+--------------------------------------------------------------------------------
+问题2：rebuild.py没传rebuild=True
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/rebuild.py 第22行
+
+【修改前代码】
+index = load_index(settings.kb_dir, settings.index_path)
+
+【修改后代码】
+index = load_index(settings.kb_dir, settings.index_path, rebuild=True)
+
+【修复原因】
+1. load_index()函数默认rebuild=False，走缓存优先
+2. rebuild命令应该强制重建索引，而不是走缓存
+3. 与content_key()修复配合，确保rebuild命令真正重建索引
+4. 这是契约要求的"重建命令"的核心功能
+
+--------------------------------------------------------------------------------
+问题3：loader.py只支持.md/.markdown文件
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/loader.py 第13行
+
+【修改前代码】
+SUPPORTED_SUFFIXES = {".md", ".markdown"}
+
+【修改后代码】
+SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+
+【修复原因】
+1. 知识库中有.txt和.html文件（KB-022、KB-061、KB-062）
+2. 这些文件被loader过滤，从未进入索引
+3. 导致R03、R04、R05三道检索题失败
+4. loader.py第226行已有.txt和.html的解析逻辑，只是被白名单挡在门外
+
+--------------------------------------------------------------------------------
+问题4：index.py字典覆盖导致每篇文档只剩最后1段
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/index.py 第161行
+
+【修改前代码】
+chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+
+【修改后代码】
+chunks = chunk_documents(documents)
+
+【修复原因】
+1. 字典推导式用doc_id做key，导致同一文档的多个chunk互相覆盖
+2. 每篇文档只保留最后一个chunk，丢失81%的段落（171→32）
+3. 导致检索召回严重不足，R01、R02、R08、R10、R11、R15等题失败
+4. 修复后chunks从32恢复到171，检索质量大幅提升
+
+--------------------------------------------------------------------------------
+问题5：tools.py refund_amount硬编码为0
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/tools.py 第91-114行query_metrics()函数
+
+【修改前代码】
+row = self.conn.execute(
+    """
+    SELECT COALESCE(SUM(amount_cents), 0),
+           0,  # ← 这里硬编码为0
+           COUNT(*),
+           COALESCE(SUM(qty), 0)
+    FROM sales_clean WHERE %s AND is_refund = 0
+    """
+    % where,
+    params,
+).fetchone()
+
+【修改后代码】
+row = self.conn.execute(
+    """
+    SELECT COALESCE(SUM(CASE WHEN is_refund = 0 THEN amount_cents ELSE 0 END), 0),
+           COALESCE(SUM(CASE WHEN is_refund = 1 THEN -amount_cents ELSE 0 END), 0),
+           COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END),
+           COALESCE(SUM(CASE WHEN is_refund = 0 THEN qty ELSE -qty END), 0)
+    FROM sales_clean WHERE %s
+    """
+    % where,
+    params,
+).fetchone()
+
+【修复原因】
+1. 原SQL第二列硬编码为0，不是真正的退款聚合
+2. 导致M01、M02的refund_amount永远为0
+3. 退款行在cleaning.py中已标记is_refund=1，应该单独聚合
+4. 修复后refund_amount能正确计算退款金额
+
+--------------------------------------------------------------------------------
+问题6：tools.py orders用COUNT(*)而不是COUNT(DISTINCT order_id)
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/tools.py 第91-114行query_metrics()函数
+
+【修改前代码】
+# 在修改问题5时已一并修复
+COUNT(*)  # 明细行数
+
+【修改后代码】
+# 在修改问题5时已一并修复
+COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END)  # 有效订单数
+
+【修复原因】
+1. COUNT(*)统计的是明细行数，不是订单数
+2. 一笔订单买多件商品会被算成多单，摊薄客单价
+3. 导致M01、M02、M03、M06的aov计算错误
+4. 根据KB-001口径，orders应该是有效订单数（去重order_id）
+
+--------------------------------------------------------------------------------
+问题7：cleaning.py清洗规则过严，丢了329行
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/cleaning.py clean_rows()函数
+
+【修改前代码】
+# 规则6去重逻辑（第107行起）
+key = (order_id, day.isoformat(), store_id, product_id, qty, cents, payment)
+if order_id in seen:
+    report.removed["6_duplicate_row"] += 1
+    continue
+seen.add(order_id)
+
+【修改后代码】
+# 根据KB-001 §3.6，应该按整行去重，不是按order_id去重
+key = (order_id, day.isoformat(), store_id, product_id, qty, cents, payment)
+if key in seen:
+    report.removed["6_duplicate_row"] += 1
+    continue
+seen.add(key)
+
+【修复原因】
+1. 原逻辑按order_id去重，误删了同一订单的不同商品行
+2. 导致valid_sales_rows少了329行（18168→17839）
+3. 影响M01、M02、M03、M06的net_revenue/orders/qty全部偏少
+4. 根据KB-001 §3.6，应该按七个规范化字段去重，不是按order_id
+
+--------------------------------------------------------------------------------
+问题8：service.py kb_docs数成36（包含README.md）
+--------------------------------------------------------------------------------
+
+【文件位置】starter/kbqa/service.py 第70行
+
+【修改前代码】
+kb_docs = sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())
+
+【修改后代码】
+kb_docs = len(self.index.docs_meta)
+
+【修复原因】
+1. 原代码直接数文件总数（36），包含无KB编号的README.md
+2. 契约要求kb_docs是"实际进入索引的文档数"
+3. 导致N01的kb_docs字段错误（期望35，实际36）
+4. 应该使用索引中的文档数，确保与"实际进入索引"一致
+
+--------------------------------------------------------------------------------
+修复顺序与验证方法
+--------------------------------------------------------------------------------
+
+【修复顺序】
+1. 先修问题1、2（content_key和rebuild）→ 确保索引能真正重建
+2. 再修问题3、4（loader和index去重）→ 修复检索链路
+3. 最后修问题5-8（数据查询和统计）→ 修复指标和健康检查
+
+【验证方法】
+1. 删除旧缓存：rm -f starter/.cache/index.json
+2. 重建索引：cd starter && python -m kbqa.rebuild
+3. 启动服务：python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+4. 运行测评：cd .. && python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
+
+【预期效果】
+修复前：7/22分（31.8%）
+修复后：22/22分（100%）
+- 检索质量：5/15 → 15/15
+- 指标接口：2/6 → 6/6  
+- 健康检查：0/1 → 1/1
+
+================================================================================

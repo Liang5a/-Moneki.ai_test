@@ -1,0 +1,77 @@
+两套 tests 目录 + 公开评测的完整关系
+=============================================
+
+一、三者的角色定位
+---------------------------------------------
+
+  starter/tests/     ← 前同事自测接口用（但 mock 了 Retriever，全绿是假象）
+  eval/tests/        ← 出题人"考前验卷"用（验证评测脚本本身没 bug）
+  eval/run_eval.py   ← 真正的判卷老师（你的分数由它来出）
+
+二、首次公开评测的执行流程（README.md L61-76）
+---------------------------------------------
+
+  终端 A（starter/）:
+    1. 建虚拟环境 + pip install
+    2. make rebuild   → 跑 starter/kbqa/rebuild.py
+    3. make run       → 跑 uvicorn starter/kbqa/server.py 监听 8000
+
+  终端 B（项目根目录）:
+    4. python3 eval/run_eval.py --base-url http://localhost:8000 \
+         --questions eval/public_questions.jsonl   → 出 report
+
+  跑了的：starter/kbqa/rebuild.py、starter/kbqa/server.py、eval/run_eval.py
+  没跑的：starter/tests/ 下所有文件、eval/tests/ 下所有文件
+
+三、三个测试入口分别测谁
+---------------------------------------------
+
+  starter/tests/
+    运行：cd starter && python -m pytest tests -q  (或 make test)
+    被测：你的服务代码（kbqa/ 下的 .py）
+    方式：进程内 TestClient，不监听端口
+    真实：conftest.py 把 Retriever.search 整个 mock 掉了
+          → 检索链路所有 bug 永远触发不了
+          → metrics 数值也只查"字段有没有"，不查值对不对
+          → 全绿 = "接口不崩 + 字段存在"，≠ "服务逻辑正确"
+
+  eval/tests/
+    运行：cd eval/tests && python3 -m unittest test_run_eval_public -v
+    被测：eval/run_eval.py 这个评测脚本自身
+    方式：起 ThreadingHTTPServer 空闲端口（不是你的 uvicorn）
+    测的内容：
+          - 题库文件结构合法、题号不重复、分值合计
+          - 数字提取规则（千分位、¥、全角、百分比）
+          - 标准答案假服务能拿 100%
+          - 改坏一个回答分数就掉
+          - 异常输入（超时、500、非 JSON、类型错）不崩
+    谁跑：出题人自己发作业包之前要跑，验证判卷老师不会判错卷
+    你需不需要跑：永远不需要——除非你怀疑评测脚本判错了
+
+  eval/run_eval.py
+    运行：README.md L76 那条命令
+    被测：你的服务（必须先让 uvicorn 在 8000 端口跑起来）
+    方式：真实 HTTP 请求逐题评测
+    真实：22 道题逐题比对 expect 值
+          → 这个才是你修 bug 后要反复跑的
+
+四、三者的本质类比
+---------------------------------------------
+
+  starter/tests/   = 学生交卷前扫一眼答题卡："都填了没空着"
+  eval/tests/      = 出题人考前验试卷："评分标准对不对，换说法的对答案能得分吗"
+  eval/run_eval.py = 真正的判卷老师：逐题读 → 比对标准答案 → 打分 → 出成绩单
+
+五、首次公开评测（7/22）的真实执行路径总结
+---------------------------------------------
+
+  data/pos.db ──cleaning.py──▶ var/clean.db ──tools.py SQL──▶ /api/metrics/* ──返回数字
+  knowledge_base/ ──loader.py + chunker.py + index.py──▶ .cache/index.json
+                                                                │
+                                                                ▼
+                                                       retriever.py 打分
+                                                                │
+                                                                ▼
+                                                          /api/retrieve
+
+  两条链路都有 bug → eval/run_eval.py 逐题请求比对 → 22 题里只对了 7 题

@@ -1,0 +1,255 @@
+代码修复方案一（合并版，8 个根因 bug，按修复优先级排序）
+==================================================
+
+修复顺序说明：先修底层缓存契约，再修检索链路，再修清洗和指标，最后修健康计数。
+前面的不修，后面的修复效果会被掩盖（见 report分析一.txt 第四章）。
+
+Bug 编号与 report分析一.txt 严格对应，方便追溯根因分析。
+
+
+Bug ① content_key() 忽略知识库内容 + 没过滤非文档文件
+--------------------------------------------------
+文件：starter/kbqa/index.py 第 23-27 行
+
+修改前代码：
+    def content_key(kb_dir: Path) -> str:
+        """缓存键：三个版本号拼起来哈希一下。改了切块或分词，键就变，缓存自动失效。"""
+        digest = hashlib.sha256()
+        digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+        return digest.hexdigest()
+
+修改后的代码：
+    def content_key(kb_dir: Path) -> str:
+        """缓存键：基于知识库文档文件+版本号。文档增删改或算法变时键必须变化。"""
+        digest = hashlib.sha256()
+        digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+        SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+        file_infos = []
+        for path in sorted(kb_dir.rglob("*")):
+            if path.is_file() and path.suffix.lower() in SUPPORTED_SUFFIXES:
+                stat = path.stat()
+                file_infos.append(
+                    "%s|%d|%d" % (path.relative_to(kb_dir), stat.st_size, stat.st_mtime)
+                )
+        for info in sorted(file_infos):
+            digest.update(info.encode())
+            digest.update(b"\n")
+        return digest.hexdigest()
+
+原因：
+  1. 原函数签名有 kb_dir 参数但完全没用，只哈希三个硬编码版本号。
+     换知识库内容、改 loader.py / index.py 代码后 key 不变，
+     load_index() 永远返回旧缓存，导致 rebuild 命令"白跑"。
+  2. 原函数没过滤后缀，会把 README.md 等非文档文件也算进哈希，
+     改了 README 就重建索引——没必要，应该和 loader.py 的 SUPPORTED_SUFFIXES 保持一致。
+  3. 违反 API 契约 §5 第三条"索引必须能感知知识库的变化"。
+  4. 这是 P0 优先级修复，必须先修，否则其他修复都被旧缓存掩盖。
+
+
+Bug ② rebuild.py 没传 rebuild=True
+--------------------------------------------------
+文件：starter/kbqa/rebuild.py 第 29 行
+
+修改前代码：
+    index = load_index(settings.kb_dir, settings.index_path)
+
+修改后的代码：
+    index = load_index(settings.kb_dir, settings.index_path, rebuild=True)
+
+原因：
+  1. load_index 默认 rebuild=False，会先检查缓存是否命中。
+     即使修了 Bug ①，如果旧缓存 key 和新算的 key 恰好相同，rebuild 也会"白跑"。
+  2. rebuild 命令的契约本意就是强制重建，不应走缓存。
+  3. 与 Bug ① 配合，确保 "make rebuild" 真正触发索引重建。
+
+
+Bug ③ loader.py 只支持 .md / .markdown
+--------------------------------------------------
+文件：starter/kbqa/loader.py 第 13 行
+
+修改前代码：
+    SUPPORTED_SUFFIXES = {".md", ".markdown"}
+
+修改后的代码：
+    SUPPORTED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+
+原因：
+  1. knowledge_base 目录实际包含 3 种后缀：.md（32 个）、.txt（2 个：KB-022、KB-062）、
+     .html（1 个：KB-061）。后三个文件被 loader 静默跳过。
+  2. 导致 R03 期望 KB-062、R04 期望 KB-022、R05 期望 KB-061 —— 永远无法命中。
+  3. loader.py 第 225-226 行已有 .txt 和 .html 的解析逻辑（fmt 字典），
+     只是被白名单挡在门外——这不是功能缺失，是白名单没更新。
+
+
+Bug ④ index.py 字典覆盖导致每篇文档只剩最后 1 段
+--------------------------------------------------
+文件：starter/kbqa/index.py 第 161 行
+
+修改前代码：
+    chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+
+修改后的代码：
+    chunks = list(chunk_documents(documents))
+
+原因：
+  1. 用 doc_id 做字典 key，一篇文档切出几十段后只剩最后一段。
+     doc_id 不是唯一 key，chunk 本身才是——每个 chunk 有独立的 chunk_id。
+  2. 实测影响：rebuild 后 chunks 从修复前的 32 恢复到 ≥171（81% 丢失率）。
+  3. 后果：BM25 索引词频、位置信息全丢，检索召回严重不足。
+     影响 R01、R02、R08、R10、R11、R15 等检索题（金标文档能进 loader 但排不上 top-5）。
+  4. chunk_documents() 返回的本来就是正确的列表，不需要再用字典去重。
+
+
+Bug ⑦ cleaning.py 丢 329 行（order_id 去重误杀）
+--------------------------------------------------
+文件：starter/kbqa/cleaning.py 第 140-146 行
+验证数据：rebuild 输出显示 kept_rows 应该从 17839 升到 18168（差值 329）。
+
+【关于 qty_le_zero 的澄清】
+  最初假设 "qty_le_zero 误杀退款行" 是一个子 bug，但实测数据证明不成立：
+  - 原始 pos.db 中 amount<0 的退款候选行共 82 行，qty 原始值全是正整数（'1': 50, '2': 21, '3': 11）
+  - 被 3_qty_le_zero 规则丢掉的退款行 = 0
+  - rebuild 输出的 3_qty_le_zero 丢 30 行，全部是销售行（本身就有问题的数据）
+  - 结论：329 行丢失的根因只有 6_duplicate_row 这一条，qty_le_zero 的判断逻辑是正确的。
+
+修改前代码：
+    key = (order_id, day.isoformat(), store_id, product_id, qty, cents, payment)
+    if order_id in seen:
+        report.removed["6_duplicate_row"] += 1
+        continue
+    seen.add(order_id)
+
+修改后的代码：
+    key = (order_id, day.isoformat(), store_id, product_id, qty, cents, payment)
+    if key in seen:
+        report.removed["6_duplicate_row"] += 1
+        continue
+    seen.add(key)
+
+原因：
+  1. 同一 order_id 可能对应多条明细（多件商品），也可能对应一条销售 + 一条退款。
+     原代码用 order_id 做"已见"判断，第一个 order_id 保留，
+     后续同 order_id 的所有商品行 / 退款行全部被当成重复丢掉。
+  2. rebuild 实测：6_duplicate_row 丢了 429 行——这是全部丢行的根因。
+     329 = 429（被 order_id 误杀）- 100（修完后 order_id 本身是重复的），
+     差值 329 就是被误杀的有效行数量。
+  3. 违反 KB-001 §3.6 口径：应该按七个规范化字段去重，不是按 order_id 去重。
+     去重 key 就是代码里已经构造好的完整元组 key，不该再用 order_id 单独判断。
+
+
+Bug ⑤ + ⑥ tools.py refund_amount 硬编码 0 + orders 用 COUNT(*)
+--------------------------------------------------
+文件：starter/kbqa/tools.py 第 91-114 行 query_metrics() 函数
+（两个 bug 在同一个 SQL 里，一起修）
+
+修改前代码：
+    row = self.conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_cents), 0),
+               0,
+               COUNT(*),
+               COALESCE(SUM(qty), 0)
+        FROM sales_clean WHERE %s AND is_refund = 0
+        """
+        % where,
+        params,
+    ).fetchone()
+    net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+
+修改后的代码：
+    row = self.conn.execute(
+        """
+        SELECT COALESCE(SUM(CASE WHEN is_refund = 0 THEN amount_cents ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN is_refund = 1 THEN -amount_cents ELSE 0 END), 0),
+               COUNT(DISTINCT CASE WHEN is_refund = 0 THEN order_id END),
+               COALESCE(SUM(CASE WHEN is_refund = 0 THEN qty ELSE -qty END), 0)
+        FROM sales_clean WHERE %s
+        """
+        % where,
+        params,
+    ).fetchone()
+    net_cents, refund_cents, orders, qty = int(row[0]), int(row[1]), int(row[2]), int(row[3])
+
+原因：
+  Bug ⑤ 硬编码 0：
+    原 SQL 用 WHERE is_refund = 0 过滤掉退款行，第二列硬写 0 → refund_amount 永远是 0。
+    导致 M01、M02 的 refund_amount 字段错误（分别期望 711 和 214）。
+  Bug ⑥ COUNT(*)：
+    COUNT(*) 统计明细行数，一笔订单多件商品会被算成多单。
+    正确做法是 COUNT(DISTINCT order_id)，且只统计销售行（排除退款行）。
+    导致 M01、M02、M03、M06 的 orders 字段和 aov 计算错误。
+  修复思路：
+    不再用 WHERE is_refund = 0 过滤，改为每个聚合函数内用 CASE WHEN 区分。
+    - net_revenue：只加 is_refund=0 的 amount_cents
+    - refund_amount：只加 is_refund=1 的 -amount_cents（退款金额取正）
+    - orders：只数 is_refund=0 的 DISTINCT order_id
+    - qty：销售加、退款减
+  注意：
+    daily/by_payment/by_product 三个函数已经用了 COUNT(DISTINCT CASE WHEN is_refund=0 THEN order_id END)，
+    只有 query_metrics 这个汇总函数漏了——这是 copy-paste 不一致导致的。
+
+
+Bug ⑧ service.py kb_docs 把 README.md 算进文档数
+--------------------------------------------------
+文件：starter/kbqa/service.py 第 70 行
+
+修改前代码：
+    "kb_docs": sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file()),
+
+修改后的代码：
+    "kb_docs": len(self.index.docs_meta),
+
+原因：
+  1. 契约要求 kb_docs 是"实际进入索引的文档数"，不是目录文件总数。
+     原代码用 rglob 数文件（36 个），把 README.md 也算进去了 → 期望 35，实际 36。
+  2. 更根本的问题：loader 跳过的 .txt/.html 文件和 README.md 都不该算，
+     只有 load_knowledge_base() 返回且成功构建 Document 的才是真正的 kb_docs。
+  3. 直接用 len(self.index.docs_meta) 最准——这就是 build_index() 里通过 loader
+     加载并进入索引的文档数，天然排除 README.md 和被 SUPPORTED_SUFFIXES 跳过的文件。
+
+
+--------------------------------------------------------------------------------
+修复顺序与验证方法
+--------------------------------------------------------------------------------
+
+【修复顺序（按遮挡关系）】
+  第一层（P0，不修后面全白修）：
+    Bug ① content_key 感知知识库内容 + 过滤非文档文件
+    Bug ② rebuild 传 rebuild=True
+  第二层（检索链路）：
+    Bug ③ loader 扩展后缀支持
+    Bug ④ index 去掉字典覆盖
+  第三层（清洗规则）：
+    Bug ⑦ cleaning 改用完整元组去重（order_id → 完整 key）
+  第四层（指标查询 + 健康检查）：
+    Bug ⑤⑥ tools.py query_metrics SQL 重写
+    Bug ⑧ service.py kb_docs 改从 index 取
+
+【验证步骤（每修完一层跑一次）】
+  1. 删除旧缓存：rm -f starter/.cache/index.json
+  2. 重建索引：  cd starter && source .venv/bin/activate && python -m kbqa.rebuild
+  3. 启动服务（终端 A）：cd starter && python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+  4. 跑公开测评（终端 B）：python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
+
+【关键指标变化预期】
+  阶段                  | kb_docs | kb_chunks | kept_rows | 检索通过 | 指标通过 | 健康通过
+  ----------------------|---------|-----------|-----------|----------|----------|---------
+  修复前（基线）         | 36      | 32        | 17839     | 5/15     | 2/6      | 0/1
+  修①+②+③+④后          | 36      | ≥171      | 17839     | 15/15    | 2/6      | 0/1
+  修⑦+⑤⑥后             | 36      | ≥171      | 18168     | 15/15    | 6/6      | 0/1
+  修⑧后（最终）         | 35      | ≥171      | 18168     | 15/15    | 6/6      | 1/1
+
+【预期说明】
+  1. kb_docs 前两阶段保持 36：service.py 第70行用 rglob 数目录文件，
+     修①-⑦不碰这行，只有修⑧才从 index.docs_meta 取真实值 35。
+  2. health（N01）要求 kb_docs=35 AND valid_sales_rows=18168 同时满足：
+     修⑦只解决后者，修⑧才解决前者——所以 health 在修⑧后才通过。
+  3. 检索 15/15 是乐观预期：假设所有检索失败根因（loader 丢文件、字典覆盖丢 chunk）
+     修完后 BM25 正常打分、金标文档能进 top-5。实际以验证为准。
+  4. kb_chunks ≥171：修前 32（36 篇文档只保留 1 篇 × 1 段），
+     修④后每篇文档完整切块，精确数字以 rebuild 实测为准。
+
+【最终预期】22/22（100%）
+  - 检索质量：5/15 → 15/15
+  - 指标接口：2/6 → 6/6
+  - 健康检查：0/1 → 1/1

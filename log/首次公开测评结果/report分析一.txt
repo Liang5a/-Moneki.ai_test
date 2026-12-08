@@ -1,0 +1,273 @@
+首次公开测评结果完整分析（合并版）
+=============================================
+
+一、总分与分类别
+---------------------------------------------
+
+7.00 / 22.00（31.8%）——22 题里只对了 7 题。
+
+  指标接口 metrics：2 / 6 通过（33.3%）
+  检索质量 retrieval：5 / 15 通过（33.3%）
+  健康检查 health：0 / 1 通过（0.0%）
+
+三个类别没有谁特别好，全部被不同的 bug 击中。
+
+二、三个类别分别是什么意思
+---------------------------------------------
+
+  metrics 指标接口
+    对应题库里 category:"metrics" 的 6 道题（M01~M06）。
+    考的是服务的 /api/metrics/summary 和 /api/metrics/daily
+    两个接口返回的数字对不对——就是"查账"这条链路。
+
+    字段含义：
+      net_revenue    净营业额（元）
+      refund_amount  退款金额（元）
+      orders         有效订单数
+      aov            客单价（元/单）= net_revenue / orders
+      qty            销量（件数）
+    容差：金额 0.01，计数 0（必须精确相等）。
+
+  retrieval 检索质量
+    对应题库里 category:"retrieval" 的 15 道题（R01~R15）。
+    考的是服务的 /api/retrieve 接口返回的 top-5 里，
+    有没有包含指定的"金标文档"。
+    检查标准：
+      - gold_all：指定文档必须全部命中
+      - gold_any：指定文档至少命中一个
+      - 必须恰好返回 top_k=5 条
+      - 每条必须有 doc_id、chunk_id、text、score
+
+  health 健康检查
+    对应题库里 category:"health" 的 1 道题（N01）。
+    考的是服务的 /api/health 接口返回的两个数字准不准：
+      kb_docs=35（进索引的文档数，不是目录文件数）
+      valid_sales_rows=18168（清洗后的有效销售行数）
+    契约要求：kb_docs 是"实际进入索引的文档数"，不数 README.md。
+
+三、report.md L218-241 那张"全部题目"表是什么
+---------------------------------------------
+
+那张表就是 22 道题的最终成绩一览表，分类别汇总由它加总而来：
+
+  题号   类别        得分  满分  耗时
+  M01  metrics     0.00  1.00  2.06   ← 没通过
+  M02  metrics     0.00  1.00  2.04   ← 没通过
+  M03  metrics     0.00  1.00  2.04   ← 没通过
+  M04  metrics     1.00  1.00  2.04   ← 通过
+  M05  metrics     1.00  1.00  2.06   ← 通过
+  M06  metrics     0.00  1.00  2.06   ← 没通过
+  R01  retrieval   0.00  1.00  2.04   ← 没通过
+  R02  retrieval   0.00  1.00  2.06   ← 没通过
+  R03  retrieval   0.00  1.00  2.04   ← 没通过
+  R04  retrieval   0.00  1.00  2.02   ← 没通过
+  R05  retrieval   0.00  1.00  2.04   ← 没通过
+  R06  retrieval   1.00  1.00  2.05   ← 通过
+  R07  retrieval   1.00  1.00  2.04   ← 通过
+  R08  retrieval   0.00  1.00  2.03   ← 没通过
+  R09  retrieval   1.00  1.00  2.06   ← 通过
+  R10  retrieval   0.00  1.00  2.05   ← 没通过
+  R11  retrieval   0.00  1.00  2.03   ← 没通过
+  R12  retrieval   1.00  1.00  2.06   ← 通过
+  R13  retrieval   0.00  1.00  2.04   ← 没通过
+  R14  retrieval   1.00  1.00  2.05   ← 通过
+  R15  retrieval   0.00  1.00  2.04   ← 没通过
+  N01  health      0.00  1.00  2.04   ← 没通过
+
+关系：
+  metrics 得分 2 = M04 + M05 各 1 分
+  retrieval 得分 5 = R06 + R07 + R09 + R12 + R14 各 1 分
+  health 得分 0 = N01 没通过
+
+四、关键前置发现：缓存从未真正重建
+---------------------------------------------
+
+在分析每道题之前，必须先说明一个契约级缺陷——否则任何修复都会被掩盖。
+
+【4.1 content_key() 完全忽略知识库文件内容】
+  位置：starter/kbqa/index.py 第 23-27 行
+  代码：
+    def content_key(kb_dir: Path) -> str:
+        digest = hashlib.sha256()
+        digest.update(("%s|%s|%s\n" % (INDEX_VERSION, CHUNKER_VERSION, TOKENIZER_VERSION)).encode())
+        return digest.hexdigest()
+  这个函数只哈希了三个内部版本号，完全没看 kb_dir 里有哪些文件、
+  文件内容是什么。所以：
+    - 换了知识库 → 缓存键不变 → load_index 直接返回旧缓存
+    - 改了 loader.py / index.py 的代码 → 只要版本号没变 → 缓存依然命中
+
+【4.2 rebuild.py 没传 rebuild=True】
+  位置：starter/kbqa/rebuild.py
+  代码：index = load_index(settings.kb_dir, settings.index_path)
+  正确写法应该是：load_index(..., rebuild=True)
+  结果：make rebuild 命令也不会强制重建索引，缓存键不变就跳过。
+
+【4.3 首次公开评测时的缓存状态】
+  报告里 kb_chunks=25、kb_docs=36，而 knowledge_base 实际有 35 个 KB 文档
+  （递归找到 35 个非 README 文件，后缀分布：.md=32, .txt=2, .html=1）。
+  当前缓存里只有 25 个文档，缺失的 10 个是：
+    KB-011、KB-013、KB-022、KB-025、KB-026、
+    KB-027、KB-028、KB-029、KB-061、KB-062
+  这 10 个里有 3 个是后缀问题（.txt/.html），另外 7 个可能是缓存键不更新导致
+  的旧缓存残留。
+
+五、每道没通过的题——差在哪里，根因是什么
+---------------------------------------------
+
+=== metrics 类（M01/M02/M03/M06 未过） ===
+
+  M01（2026-06 全月汇总）
+    期望 vs 实际：
+      net_revenue:   157717.0 vs 156082.0   差 -1635
+      refund_amount: 711.0 vs 0.0          差 -711  ← 退款金额写死 0
+      orders:        4286 vs 4279          差 -7
+      qty:           6572 vs 6500          差 -72
+      aov:           36.8 vs 36.48         差 -0.32
+    根因：
+      refund_amount 永远是 0 → tools.py refund 聚合 SQL 写死了 0
+      orders/qty/net_revenue 都偏小 → cleaning.py 丢了 329 行有效数据
+
+  M02（2026-07 S02 门店汇总）
+    期望 vs 实际：
+      net_revenue:   41098.0 vs 40643.0    差 -455
+      refund_amount: 214.0 vs 0.0          差 -214  ← 同样写死 0
+      orders:        883 vs 882            差 -1
+      qty:           1333 vs 1319          差 -14
+    根因：同上
+
+  M03（2026-08 P21 商品汇总）
+    期望 vs 实际：
+      net_revenue: 11072.0 vs 10976.0      差 -96
+      orders:      463 vs 457              差 -6
+      qty:         692 vs 686              差 -6
+    根因：cleaning.py 丢行导致。这个查询区间恰好没有退款，
+          所以 refund_amount 期望本来就是 0，refund_amount 这项不扣分。
+
+  M04（2026-06-18 S02+P06 单日单店单商品）——唯一通过
+    查询区间 (2026-06-18 S02+P06) 数据量小，cleaning.py 丢的 329 行里
+    刚好不涉及这个日期的记录。
+
+  M05（2026-09 全月——无数据）——通过
+    期望全是 0，实际也全是 0。不需要任何 bug 修复就能过。
+
+  M06（2026-06-08~06-12 S03 逐日）
+    2026-06-08 到 06-11 期望都是 0（S03 那几天停业），实际也都是 0 → 正确
+    2026-06-12 期望：net_revenue=842.0, orders=27, aov=31.19
+              实际：net_revenue=820.0, orders=27, aov=30.37
+    net_revenue 差 -22 → cleaning.py 丢行导致
+    orders 对 → 说明这个查询区间 COUNT(*) 和 COUNT(DISTINCT order_id) 恰好没差异
+
+=== retrieval 类（R01~R05/R08/R10~R11/R13/R15 未过） ===
+
+  所有未通过的检索题，top-5 里都缺少金标文档。
+  报告里失败题统一返回同一批"热门"文档：
+    ["KB-001", "KB-003", "KB-020", "KB-021", "KB-023"]
+
+  三种缺失模式：
+
+  模式 A：loader.py 后缀过滤 → 3 个文件完全没进索引
+    loader.py 第 13 行 SUPPORTED_SUFFIXES = {".md", ".markdown"}
+    knowledge_base 实际有后缀：.md / .txt / .html
+    被跳过的 3 个文件：
+      KB-022 (.txt) → R04 期望 KB-022 → 缺失
+      KB-061 (.html) → R05 期望 KB-061 → 缺失
+      KB-062 (.txt) → R03 期望 KB-062 → 缺失
+
+  模式 B：index.py 字典覆盖 → 每篇文档只剩最后 1 段
+    index.py 第 161 行：
+      chunks = list({chunk.doc_id: chunk for chunk in chunk_documents(documents)}.values())
+    用 doc_id 做 key，字典覆盖导致：每篇文档几十段 → 只剩最后 1 段。
+    后果：检索召回严重不足。
+    影响的题目（金标文档的 .md 本身能进 loader，但段落太少排不上 top-5）：
+      R01 缺 KB-013, R02 缺 KB-040, R08 缺 KB-011
+      R10 缺 KB-029, R11 缺 KB-028, R15 缺 KB-014
+
+  模式 C：缓存键不更新 → 部分文档从未进过缓存
+    content_key() 忽略知识库内容 → rebuild 不重建 → 旧缓存里缺文档
+    影响的题目（KB-026、KB-027 在缺失列表里）：
+      R13 期望 KB-026 或 KB-053 → KB-026 在缺失列表
+      R14 期望 KB-027 或 KB-052 → KB-027 在缺失列表
+    （但 R14 碰巧过了，因为 gold_any 里 KB-052 能命中）
+
+  通过的 5 道题为什么通过（反向验证）：
+    R06 期望 KB-001 → KB-001 每次查询都在 top-5，撞上了
+    R07 期望 KB-023 → 同上
+    R09 期望 KB-003 → 同上
+    R12 期望 KB-020 或 KB-051 → KB-020 是热门文档，恰好每次都有
+    R14 期望 KB-027 或 KB-052 → KB-052 能排到 top-5
+    ——这些都是"撞大运"，热门文档碰巧每次都在 top-5，
+      不是检索算法真正起作用。如果换一套问题，这 5 题里有些可能会掉。
+
+=== health 类（N01 未过） ===
+
+  N01 期望 kb_docs=35，实际 kb_docs=36
+    service.py 第 70 行：
+      sum(1 for path in self.settings.kb_dir.rglob("*") if path.is_file())
+    直接数文件总数（36），把 README.md 也算进文档数了。
+    正确做法：应该用 len(self.index.docs_meta)（只数进索引的）。
+
+  N01 期望 valid_sales_rows=18168，实际 17839
+    cleaning.py 丢了 329 行（18168 - 17839 = 329），
+    和 cleaning_report 里 kept_rows=17839 吻合。
+
+六、根因清单 → 对应扣分的完整映射
+---------------------------------------------
+
+  Bug                              代码位置              影响题号          预估修复后
+  ─────────────────────────────────────────────────────────────────────────────────
+  ① content_key() 忽略知识库内容   index.py:23-27         全局：缓存永远旧
+  ② rebuild.py 没传 rebuild=True   rebuild.py             全局：rebuild 无效
+  ③ loader.py 只支持 .md/.markdown loader.py:13            R03,R04,R05
+  ④ index.py 字典覆盖             index.py:161            R01,R02,R08,R10,R11,R15
+  ⑤ tools.py refund_amount 写死 0  tools.py                M01,M02
+  ⑥ tools.py orders 用 COUNT(*)   tools.py                M01,M02,M03,M06(部分)
+  ⑦ cleaning.py 丢 329 行          cleaning.py             M01,M02,M03,M06,N01
+  ⑧ service.py kb_docs 数成 36     service.py:70           N01(kb_docs 字段)
+
+  修复顺序（前面的修了后面的才有效）：
+    先修 ①② 让 rebuild 真正重建索引 → 否则后面改了 loader/index 都被旧缓存掩盖
+    再修 ③④ 让检索链路正确 → 否则修复效果被遮挡
+    最后修 ⑤⑥⑦⑧ 解决 metrics 和 health
+
+  预估修复后分数：
+    检索题 15/15（修③④后，所有金标文档能正确进索引并被召回）
+    指标题 6/6（修⑤⑥⑦后，数值精确匹配）
+    健康题 1/1（修⑦⑧后，两个字段都对）
+    → 22/22（100%）
+
+七、验证方法（Linux）
+---------------------------------------------
+
+每次修复后必须执行：
+  1. 删除旧缓存：rm -f starter/.cache/index.json
+  2. 重建：cd starter && python -m kbqa.rebuild
+  3. 启动服务（终端 A）：python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+  4. 跑公开测评（终端 B）：cd .. && python3 eval/run_eval.py \
+       --base-url http://localhost:8000 --questions eval/public_questions.jsonl
+  5. 记录变化：总分、分类别得分、失败题清单
+
+关键验证指标变化预期：
+  kb_docs：        36 → 35（修 service.py），但修 rebuild 后可能先变 25 → 32（loader 修之前）
+  kb_chunks：      25 → 171（修 index.py 字典覆盖后）
+  valid_sales_rows：17839 → 18168（修 cleaning.py 后）
+  检索通过题数：    5 → 15
+  指标通过题数：    2 → 6
+
+八、总结
+---------------------------------------------
+
+首次公开测评 7/22（31.8%）反映的不是单一 bug，而是多层缺陷互相遮挡：
+
+  最底层：content_key 忽略知识库内容 + rebuild 不强制重建
+          → 任何后续修复都会被旧缓存掩盖
+
+  中间层：loader.py 只加载 .md + index.py 字典覆盖
+          → 检索链路 3 个文件完全缺失 + 其余文档只剩 1 段
+
+  上层：tools.py refund_amount 写死 0 + orders 用 COUNT(*) + cleaning.py 丢 329 行
+          → metrics 所有数值都偏小
+
+  顶层：service.py kb_docs 数错
+          → health 接口 kb_docs 字段错 1
+
+  必须按从上到下的顺序修复，否则前一层的修复效果会被后一层的 bug 掩盖。
