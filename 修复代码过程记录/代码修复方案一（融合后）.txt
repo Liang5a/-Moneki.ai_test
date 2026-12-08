@@ -7,7 +7,7 @@
 Bug 编号与 report分析一.txt 严格对应，方便追溯根因分析。
 
 
-Bug ① content_key() 忽略知识库内容 + 没过滤非文档文件
+（已经采纳）Bug ① content_key() 忽略知识库内容 + 没过滤非文档文件
 --------------------------------------------------
 文件：starter/kbqa/index.py 第 23-27 行
 
@@ -46,7 +46,7 @@ Bug ① content_key() 忽略知识库内容 + 没过滤非文档文件
   4. 这是 P0 优先级修复，必须先修，否则其他修复都被旧缓存掩盖。
 
 
-Bug ② rebuild.py 没传 rebuild=True
+（已经采纳）Bug ② rebuild.py 没传 rebuild=True
 --------------------------------------------------
 文件：starter/kbqa/rebuild.py 第 29 行
 
@@ -63,7 +63,7 @@ Bug ② rebuild.py 没传 rebuild=True
   3. 与 Bug ① 配合，确保 "make rebuild" 真正触发索引重建。
 
 
-Bug ③ loader.py 只支持 .md / .markdown
+（已经采纳）Bug ③ loader.py 只支持 .md / .markdown
 --------------------------------------------------
 文件：starter/kbqa/loader.py 第 13 行
 
@@ -81,7 +81,7 @@ Bug ③ loader.py 只支持 .md / .markdown
      只是被白名单挡在门外——这不是功能缺失，是白名单没更新。
 
 
-Bug ④ index.py 字典覆盖导致每篇文档只剩最后 1 段
+（已经采纳）Bug ④ index.py 字典覆盖导致每篇文档只剩最后 1 段
 --------------------------------------------------
 文件：starter/kbqa/index.py 第 161 行
 
@@ -100,7 +100,7 @@ Bug ④ index.py 字典覆盖导致每篇文档只剩最后 1 段
   4. chunk_documents() 返回的本来就是正确的列表，不需要再用字典去重。
 
 
-Bug ⑦ cleaning.py 丢 329 行（order_id 去重误杀）
+（已经采纳）Bug ⑦ cleaning.py 丢 329 行（order_id 去重误杀）
 --------------------------------------------------
 文件：starter/kbqa/cleaning.py 第 140-146 行
 验证数据：rebuild 输出显示 kept_rows 应该从 17839 升到 18168（差值 329）。

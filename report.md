@@ -2,12 +2,12 @@
 
 - 服务地址：`http://localhost:8000`
 - 题库：`/home/rosnoetic/moneki_test/version 1/eval/public_questions.jsonl`
-- 生成时间：2026-12-08 15:08:32
+- 生成时间：2026-12-08 15:29:36
 - 知识库：载入 35 份文档（用于 quote 逐字校验）
 
 ## 总分
 
-**11.00 / 22.00（50.0%）**，11 题全绿 / 共 22 题。
+**13.00 / 22.00（59.1%）**，13 题全绿 / 共 22 题。
 
 每题耗时：中位数 0.00 秒，最大 0.01 秒，合计 0.1 秒。
 
@@ -15,7 +15,7 @@
 
 | 类别 | 得分 | 满分 | 比例 | 全绿题数 |
 |---|---|---|---|---|
-| 指标接口（`metrics`） | 2.00 | 6.00 | 33.3% | 2 / 6 |
+| 指标接口（`metrics`） | 4.00 | 6.00 | 66.7% | 4 / 6 |
 | 检索质量（`retrieval`） | 9.00 | 15.00 | 60.0% | 9 / 15 |
 | 健康检查（`health`） | 0.00 | 1.00 | 0.0% | 0 / 1 |
 
@@ -27,7 +27,7 @@
   "llm_mode": "mock",
   "kb_docs": 36,
   "kb_chunks": 186,
-  "valid_sales_rows": 17839,
+  "valid_sales_rows": 18168,
   "today": "2026-09-01",
   "data_period": {
     "start": "2026-05-01",
@@ -41,12 +41,12 @@
       "3_qty_le_zero": 30,
       "4_store_not_in_stores": 10,
       "5_product_not_in_products": 40,
-      "6_duplicate_row": 429,
+      "6_duplicate_row": 100,
       "note_unparseable_amount": 0
     },
-    "kept_rows": 17839,
-    "kept_sales_rows": 17802,
-    "kept_refund_rows": 37
+    "kept_rows": 18168,
+    "kept_sales_rows": 18086,
+    "kept_refund_rows": 82
   },
   "index_key": "d57750abb040",
   "kb_warnings": [
@@ -55,24 +55,24 @@
 }
 ```
 
-## 没通过的题（11 道）
+## 没通过的题（9 道）
 
 ### M01（metrics，0.00 / 1.00 分）
 
 - 第 1 轮（未通过）：GET /api/metrics/summary
-  - 回答：{"start": "2026-06-01", "end": "2026-06-30", "store_id": null, "product_id": null, "net_revenue": 156082.0, "refund_amount": 0.0, "orders": 4279, "aov": 36.48, "qty": 6500}
+  - 回答：{"start": "2026-06-01", "end": "2026-06-30", "store_id": null, "product_id": null, "net_revenue": 158428.0, "refund_amount": 0.0, "orders": 4343, "aov": 36.48, "qty": 6601}
   - ❌ `expect.aov`：aov 差了 -0.32（容差 0.01）
     - 期望：36.8
     - 实际：36.48
-  - ❌ `expect.net_revenue`：net_revenue 差了 -1635.00（容差 0.01）
+  - ❌ `expect.net_revenue`：net_revenue 差了 711.00（容差 0.01）
     - 期望：157717.0
-    - 实际：156082.0
-  - ❌ `expect.orders`：orders 差了 -7.00（容差 0.0）
+    - 实际：158428.0
+  - ❌ `expect.orders`：orders 差了 57.00（容差 0.0）
     - 期望：4286
-    - 实际：4279
-  - ❌ `expect.qty`：qty 差了 -72.00（容差 0.0）
+    - 实际：4343
+  - ❌ `expect.qty`：qty 差了 29.00（容差 0.0）
     - 期望：6572
-    - 实际：6500
+    - 实际：6601
   - ❌ `expect.refund_amount`：refund_amount 差了 -711.00（容差 0.01）
     - 期望：711.0
     - 实际：0.0
@@ -80,47 +80,22 @@
 ### M02（metrics，0.00 / 1.00 分）
 
 - 第 1 轮（未通过）：GET /api/metrics/summary
-  - 回答：{"start": "2026-07-01", "end": "2026-07-31", "store_id": "S02", "product_id": null, "net_revenue": 40643.0, "refund_amount": 0.0, "orders": 882, "aov": 46.08, "qty": 1319}
-  - ❌ `expect.aov`：aov 差了 -0.46（容差 0.01）
+  - 回答：{"start": "2026-07-01", "end": "2026-07-31", "store_id": "S02", "product_id": null, "net_revenue": 41312.0, "refund_amount": 0.0, "orders": 895, "aov": 46.16, "qty": 1338}
+  - ❌ `expect.aov`：aov 差了 -0.38（容差 0.01）
     - 期望：46.54
-    - 实际：46.08
-  - ❌ `expect.net_revenue`：net_revenue 差了 -455.00（容差 0.01）
+    - 实际：46.16
+  - ❌ `expect.net_revenue`：net_revenue 差了 214.00（容差 0.01）
     - 期望：41098.0
-    - 实际：40643.0
-  - ❌ `expect.orders`：orders 差了 -1.00（容差 0.0）
+    - 实际：41312.0
+  - ❌ `expect.orders`：orders 差了 12.00（容差 0.0）
     - 期望：883
-    - 实际：882
-  - ❌ `expect.qty`：qty 差了 -14.00（容差 0.0）
+    - 实际：895
+  - ❌ `expect.qty`：qty 差了 5.00（容差 0.0）
     - 期望：1333
-    - 实际：1319
+    - 实际：1338
   - ❌ `expect.refund_amount`：refund_amount 差了 -214.00（容差 0.01）
     - 期望：214.0
     - 实际：0.0
-
-### M03（metrics，0.00 / 1.00 分）
-
-- 第 1 轮（未通过）：GET /api/metrics/summary
-  - 回答：{"start": "2026-08-01", "end": "2026-08-31", "store_id": null, "product_id": "P21", "net_revenue": 10976.0, "refund_amount": 0.0, "orders": 457, "aov": 24.02, "qty": 686}
-  - ❌ `expect.aov`：aov 差了 0.11（容差 0.01）
-    - 期望：23.91
-    - 实际：24.02
-  - ❌ `expect.net_revenue`：net_revenue 差了 -96.00（容差 0.01）
-    - 期望：11072.0
-    - 实际：10976.0
-  - ❌ `expect.orders`：orders 差了 -6.00（容差 0.0）
-    - 期望：463
-    - 实际：457
-  - ❌ `expect.qty`：qty 差了 -6.00（容差 0.0）
-    - 期望：692
-    - 实际：686
-
-### M06（metrics，0.00 / 1.00 分）
-
-- 第 1 轮（未通过）：GET /api/metrics/daily
-  - 回答：{"days": [{"date": "2026-06-08", "net_revenue": 0.0, "orders": 0, "aov": null}, {"date": "2026-06-09", "net_revenue": 0.0, "orders": 0, "aov": null}, {"date": "2026-06-10", "net_revenue": 0.0, "orders": 0, "aov": null}, {"date": "2026-06-11", "net_revenue": 0.0, "orders": 0, "aov": null}, {"date": "…
-  - ❌ `expect_days`：2026-06-12：aov 差了 -0.82（容差 0.01）（期望 31.19，实际 30.37）
-    - 期望：5 天逐日核对
-    - 实际：2026-06-12：aov 差了 -0.82（容差 0.01）（期望 31.19，实际 30.37）；2026-06-12：net_revenue 差了 -22.00（容差 0.01）（期望 842.0，实际 820.0）
 
 ### R01（retrieval，0.00 / 1.00 分）
 
@@ -173,13 +148,10 @@
 ### N01（health，0.00 / 1.00 分）
 
 - 第 1 轮（未通过）：GET /api/health
-  - 回答：{"status": "ok", "llm_mode": "mock", "kb_docs": 36, "kb_chunks": 186, "valid_sales_rows": 17839, "today": "2026-09-01", "data_period": {"start": "2026-05-01", "end": "2026-08-31"}, "cleaning_report": {"raw_rows": 18506, "removed": {"1_unparseable_date": 8, "2_empty_amount": 150, "3_qty_le_zero": 30,…
+  - 回答：{"status": "ok", "llm_mode": "mock", "kb_docs": 36, "kb_chunks": 186, "valid_sales_rows": 18168, "today": "2026-09-01", "data_period": {"start": "2026-05-01", "end": "2026-08-31"}, "cleaning_report": {"raw_rows": 18506, "removed": {"1_unparseable_date": 8, "2_empty_amount": 150, "3_qty_le_zero": 30,…
   - ❌ `expect.kb_docs`：kb_docs 差了 1.00（容差 0.0）
     - 期望：35
     - 实际：36
-  - ❌ `expect.valid_sales_rows`：valid_sales_rows 差了 -329.00（容差 0.0）
-    - 期望：18168
-    - 实际：17839
 
 ## 全部题目
 
@@ -187,23 +159,23 @@
 |---|---|---|---|---|
 | M01 | metrics | 0.00 | 1.00 | 0.00 |
 | M02 | metrics | 0.00 | 1.00 | 0.00 |
-| M03 | metrics | 0.00 | 1.00 | 0.00 |
+| M03 | metrics | 1.00 | 1.00 | 0.00 |
 | M04 | metrics | 1.00 | 1.00 | 0.00 |
 | M05 | metrics | 1.00 | 1.00 | 0.00 |
-| M06 | metrics | 0.00 | 1.00 | 0.01 |
-| R01 | retrieval | 0.00 | 1.00 | 0.01 |
-| R02 | retrieval | 1.00 | 1.00 | 0.00 |
-| R03 | retrieval | 1.00 | 1.00 | 0.01 |
-| R04 | retrieval | 0.00 | 1.00 | 0.00 |
+| M06 | metrics | 1.00 | 1.00 | 0.00 |
+| R01 | retrieval | 0.00 | 1.00 | 0.00 |
+| R02 | retrieval | 1.00 | 1.00 | 0.01 |
+| R03 | retrieval | 1.00 | 1.00 | 0.00 |
+| R04 | retrieval | 0.00 | 1.00 | 0.01 |
 | R05 | retrieval | 0.00 | 1.00 | 0.00 |
 | R06 | retrieval | 1.00 | 1.00 | 0.00 |
 | R07 | retrieval | 1.00 | 1.00 | 0.00 |
 | R08 | retrieval | 1.00 | 1.00 | 0.00 |
 | R09 | retrieval | 1.00 | 1.00 | 0.00 |
 | R10 | retrieval | 1.00 | 1.00 | 0.00 |
-| R11 | retrieval | 0.00 | 1.00 | 0.00 |
-| R12 | retrieval | 1.00 | 1.00 | 0.00 |
+| R11 | retrieval | 0.00 | 1.00 | 0.01 |
+| R12 | retrieval | 1.00 | 1.00 | 0.01 |
 | R13 | retrieval | 0.00 | 1.00 | 0.00 |
-| R14 | retrieval | 1.00 | 1.00 | 0.01 |
+| R14 | retrieval | 1.00 | 1.00 | 0.00 |
 | R15 | retrieval | 0.00 | 1.00 | 0.00 |
 | N01 | health | 0.00 | 1.00 | 0.00 |
