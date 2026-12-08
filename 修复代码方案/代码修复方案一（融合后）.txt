@@ -189,7 +189,7 @@ Bug ⑤ + ⑥ tools.py refund_amount 硬编码 0 + orders 用 COUNT(*)
     只有 query_metrics 这个汇总函数漏了——这是 copy-paste 不一致导致的。
 
 
-Bug ⑧ service.py kb_docs 把 README.md 算进文档数
+（已经采纳）Bug ⑧ service.py kb_docs 把 README.md 算进文档数
 --------------------------------------------------
 文件：starter/kbqa/service.py 第 70 行
 
