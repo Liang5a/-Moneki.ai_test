@@ -175,7 +175,7 @@ version 0/                                  ← 项目根目录（工作目录�
   index.py       BM25Index：纯 Python 的 BM25 实现。
                  build_index() 串起 loader → chunker → 倒排索引构建。
                  load_index() 带磁盘缓存：版本号对得上就直接读 .cache/。
-  tokenizer.py   分词器（中文按字/二元组，英文按词）。
+  tokenizer.py   分词器。
   aliases.py     AliasTable：从 KB-003 别名词典建"同一概念的不同写法"映射，
                  用于查询扩展（如 "味噌拉面" ↔ 数据库里的产品名）。
 
