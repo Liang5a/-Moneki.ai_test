@@ -1,155 +1,32 @@
-# Moneki.ai 全栈开发实习生（AI 产品）：实操小任务
-
-## 时间
-
-任务分两轮。
-
-- 第一轮 **48 小时**，从收到本作业包起算。
-- 第二轮 **24 小时**，从收到我们的反馈起算。
-
-两轮的截止时间都以我们发给你的消息里写明的时间（北京时间）为准。
-到点交，做到哪算哪；我们以截止前的最后一个提交为准。
-
-## 背景
-
-这份作业是一个模拟场景：一家有 5 家门店的连锁餐饮品牌，下文的“公司”都指它。
-公司的运营每天要查两类东西：数字是多少（查数据库），以及按规定该怎么办（查公司文档）。
-
-你接手的是前同事留下的一个 Python 服务。
-它能启动，自带的测试也是绿的，但运营的反馈是“该搜到的文档搜不到，数字也对不上”。
-你的任务是找出原因并修好它。
-
-系统的“今天”固定为 2026-09-01，所有“现在”“最近”都以这一天为准。
-
-## 范围
-
-只看四个接口，定义见 `docs/API_CONTRACT.md`：
-
-- `GET /api/health`
-- `GET /api/metrics/summary`
-- `GET /api/metrics/daily`
-- `POST /api/retrieve`
-
-这次不需要大模型，不需要任何 Key，也不需要做前端。
-服务里还有别的接口，不在这次范围内，不用管。
-
-## 你拿到了什么
-
-| 目录 | 内容 |
-|---|---|
-| `data/` | POS 导出的数据库 `pos.db`（SQLite），以及同内容的 `sales.csv`、`stores.csv`、`products.csv` |
-| `knowledge_base/` | 公司内部文档：口径手册、制度、通知、门店档案、店长周报、参考表，格式有 `.md`、`.txt`、`.html` |
-| `starter/` | 前同事留下的服务，附交接文档 |
-| `eval/` | 公开题库 `public_questions.jsonl` 和评测脚本 `run_eval.py` |
-| `docs/API_CONTRACT.md` | **必须遵守的 API 契约**，我们用同一个脚本评测所有人 |
-
-`sales` 表：
-
-| order_id | date | store_id | product_id | qty | amount | payment |
-|---|---|---|---|---|---|---|
-| 订单号 | 日期 | 门店外键 | 商品外键 | 数量 | 金额 | 支付方式 |
-
-`stores`：store_id / store_name / category / district。
-`products`：product_id / product_name / product_category / unit_price。
-
-数据按真实 POS 导出的样子生成，有重复、缺失、格式不一和脏外键。
-怎么清洗、营业额怎么算、退款算不算，公司有成文口径，就在知识库里。
-知识库也和真实情况一样：有过期的旧版本，有互相矛盾的说法，有估算的数字，不是每份文档都可信。
-
-## 开始之前：把服务和评测跑起来
-
-需要 Python 3.12，开两个终端。
-
-终端 A，从作业包根目录（也就是这份 README 所在的目录）开始：
-
+1.重建命令：替换 `data/` 和 `knowledge_base/` 两个目录（同结构，数字不同，文档有增有改），重新生成清洗后的数据和检索索引。
 ```bash
 cd starter
-python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt   # 装了 uv 的，也可以用 make setup 代替这两行
-make rebuild                                  # 从 ../data 和 ../knowledge_base 生成清洗表和检索索引
-make run                                      # 服务起在 http://localhost:8000
+source .venv/bin/activate
+python -m kbqa.rebuild
 ```
 
-终端 B，在作业包根目录：
-
+2.目前的环境：Linux 工作区，路径为 `/home/rosnoetic/moneki_test/version 1`。`starter/.venv` 使用 Python 3.12.16，系统 `python3` 为 3.8.10。服务依赖写在 `starter/requirements.txt`（`fastapi`、`uvicorn`、`httpx`、`pytest`、`jieba`）；`eval/run_eval.py` 只依赖 Python 标准库。
+建议安装`deep-translator` / `libretranslatepy` / `translate`并配置`deep-translator` / `libretranslatepy` / `translate`，否则查询侧术语扩展自动退回 dict 热路径，不影响服务启动和公开测评，但更换'knowledge_base'后dict可能失效，不适合长期方案。打开项目根目录对应的终端，执行以下命令即可进行安装与配置：
 ```bash
+cd "/home/rosnoetic/moneki_test/version 1"
+./setup_translation.sh
+```
+脚本会自动激活 `starter/.venv` 并安装依赖；若提示输入 `BAIDU_APPID` / `BAIDU_SECRET`，可输入实际值，或直接回车跳过。
+
+
+3.启动服务与评测命令（运行代码前先执行“1.重建命令”）：
+```bash
+cd starter
+source .venv/bin/activate
+python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+# 另一个终端，在项目根目录执行
 python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
 ```
 
-第一次跑分很低是正常的。
-评测脚本只依赖 Python 标准库，更多用法见 `eval/README.md`。
-
-## 第一轮：找出原因并修好
-
-1. 先跑一遍公开评测，记下初始得分。
-2. 找出它答错的根因并修好。
-   问题不止一处，而且会互相遮挡：修掉一处之后分数可能纹丝不动，因为下一处还坏着。
-3. 写 `DEBUG_LOG.md`，每个问题一条，格式如下：
-
-   | 项 | 写什么 |
-   |---|---|
-   | 现象 | 你是怎么注意到的（哪道题、哪个输出、哪条日志） |
-   | 假设 | 你当时的猜测，包括猜错后排除掉的 |
-   | 验证 | 你做了什么实验来证实或排除，贴关键输出 |
-   | 根因 | 具体到文件和行 |
-   | 修复 | 对应的 commit |
-   | 回归测试 | 测试名，以及它在修复前确实是红的证据 |
-
-4. 在 `DEBUG_LOG.md` 末尾加一节“AI 用法”：用了哪些工具；AI 给过你哪些错误的诊断或错误的修复，你是怎么发现的。
-   没用 AI 的，写明没用即可。
-
-你可以在 starter 上直接改，也可以用别的技术栈重写。
-即使重写，对 starter 里这些问题的根因分析仍然要交。
-
-## 第二轮：根据反馈改进
-
-第一轮截止后，我们会把你的服务接到另一份数据和知识库上（结构相同，数字不同，文档有增有改），用另一套题跑一遍。
-然后把评测报告、那份数据、那份知识库和那套题一起发给你。
-
-收到后你有 24 小时：
-
-1. 根据报告继续改进。
-2. 写 `LEARNING.md`，一页以内，回答三个问题：
-   - 做这个任务之前你不会、现在会了的是什么，你是怎么学会的。
-   - 第一轮里你哪个判断是错的，后来是怎么发现的。
-   - 如果再给你一周，你会接着做什么，为什么。
-
-这一页请用你自己的话写，写具体的事。
-
-## 硬性要求
-
-- **不要修改 `eval/`、`data/`、`knowledge_base/` 里的任何文件**。
-  评测时我们会把这三个目录换成自己的版本。
-- **不要把题目的答案、数字或文档内容写死在代码里**。
-  换了数据和知识库之后，执行你的重建命令，服务应当照常工作。
-- **按过程分次提交**。
-  只有一个提交的仓库不看。
-- 需求有模糊的地方，自己拍板，把假设和理由写进 `DEBUG_LOG.md` 或 README，然后继续往下做。
-
-## 提交什么
-
-1. 代码托管在 GitHub，完成后把仓库链接发给我们。
-   默认 public；如果你希望 private，先告诉我们。
-2. 仓库根目录的 `README.md`：跑起来的步骤，包含重建命令。
-3. 仓库根目录的 `DEBUG_LOG.md`（第一轮）。
-4. 仓库根目录的 `LEARNING.md`（第二轮）。
-
-## 我们怎么看
-
-- 我们按你的 README 在干净环境里把服务跑起来，用评测脚本打分。
-  分数只是门槛，不是排名。
-- 我们更看重三件事：你怎么定位问题，你怎么确认修好了，你从反馈里学到了什么。
-- 题目之外你觉得该做的事，做了就写进 README，我们会看。
-- 可以使用任何 AI 编程工具，这也是我们团队日常的开发方式。
-  用 AI 不减分；说不清哪些是自己的判断才减分。
-
-## 线上面试
-
-两轮都完成后，我们会邀请一部分同学参加 30 分钟的线上面试，屏幕共享，用你自己的作品。
-不考八股。
-内容是讲你自己的调试过程、现场学一样新东西并用上、现场定位一个小问题。
-现场同样可以用 AI 工具。
-
-## 最后
-
-不要默认任何人说的都是对的，包括前同事的交接文档。
+4.目录说明：
+- `log/`：代码调试前的环境搭建和公开测评记录。
+- `debug_log/`：代码调试日志，按修复阶段记录 `DEBUG_LOG1.md` ～ `DEBUG_LOG7.md`，以及对应的 `report*.md`/'report*.json' / `index_log*.json` 快照，`index_log*.json`为starter/.cache中的备份文件。
+- `修复代码方案/`：修复过程中产生的方案文件。其中：
+  - `修复代码方案/代码初期修复方案一（融合后）.txt`：初期修复主要方案。
+  - `修复代码方案/代码进阶分析一(融合后).txt`、`修复代码方案/代码进阶修复方案一（融合后）.txt`、`修复代码方案/代码进阶修复方案一补充（P0）.txt`：进阶修复参考。
+  - `修复代码方案/修复过程中辅助方案和分析/`：其他辅助方案和分析。
