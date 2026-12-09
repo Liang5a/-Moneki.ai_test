@@ -7,7 +7,7 @@ source .venv/bin/activate
 python -m kbqa.rebuild
 ```
 
-# 2.目前的环境：Linux 工作区，路径为 `/home/rosnoetic/moneki_test/version 1`。`starter/.venv` 使用 Python 3.12.16，系统 `python3` 为 3.8.10。服务依赖写在 `starter/requirements.txt`（`fastapi`、`uvicorn`、`httpx`、`pytest`、`jieba`）；`eval/run_eval.py` 只依赖 Python 标准库。
+# 2.目前的环境：Linux 工作区，路径为 `/home/rosnoetic/moneki_test/version 1`。`starter/.venv` 使用 Python 3.12.16。服务依赖写在 `starter/requirements.txt`（`fastapi`、`uvicorn`、`httpx`、`pytest`、`jieba`）；`eval/run_eval.py` 只依赖 Python 标准库。
 建议安装`deep-translator` / `libretranslatepy` / `translate`并配置`deep-translator` / `libretranslatepy` / `translate`，否则查询侧术语扩展自动退回 dict 热路径，不影响服务启动和公开测评，但更换'knowledge_base'后dict可能失效，不适合长期方案。打开项目根目录对应的终端，执行以下命令即可进行安装与配置：
 ```bash
 cd "/home/rosnoetic/moneki_test/version 1"
