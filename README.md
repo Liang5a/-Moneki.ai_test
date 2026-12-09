@@ -1,3 +1,4 @@
+声明：本项目基于“https://github.com/Liang5a/-Moneki.ai_test”进行bug修复，仅用于公司面试。本开源项目未用于任何商业活动。
 1.重建命令：替换 `data/` 和 `knowledge_base/` 两个目录（同结构，数字不同，文档有增有改），重新生成清洗后的数据和检索索引。
 ```bash
 cd starter
