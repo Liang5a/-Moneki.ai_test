@@ -9,10 +9,15 @@ from typing import Optional
 
 from .entities import wants_historical
 from .index import BM25Index, load_index
+from .query_expand import expanded_terms
 from .sanitize import sanitize
 from .tokenizer import content_tokens, tokenize
 
 ALIAS_WEIGHT = 0.6
+#: dict 热路径锚点：精度高，权重与别名扩展相当。
+DICT_ANCHOR_WEIGHT = 0.6
+#: 翻译冷路径锚点：可能含噪声，显著低于中文原词和 dict 锚点。
+TRANSLATION_WEIGHT = 0.25
 #: 单字（“月”“日”“店”）在二元组的世界里基本是噪声，降权但不丢弃。
 SINGLE_CHAR_WEIGHT = 0.3
 YEAR_PENALTY = 0.25
@@ -158,6 +163,11 @@ class Retriever:
         for token in tokenize(query):
             weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
             weights[token] = weights.get(token, 0.0) + weight
+        dict_terms, trans_terms = expanded_terms(query)
+        for token in dict_terms:
+            weights[token] = weights.get(token, 0.0) + DICT_ANCHOR_WEIGHT
+        for token in trans_terms:
+            weights[token] = weights.get(token, 0.0) + TRANSLATION_WEIGHT
         return weights
 
     def _concept_scores(

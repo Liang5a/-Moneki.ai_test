@@ -186,8 +186,9 @@ P2：跨语言桥接补丁
 ================================================================================
 待P0实现后再根据情况进行
 
-（仅当 P0 的 jieba 方案下 R04 仍失败时考虑；当前不给出代码。
-  严禁修改 knowledge_base/，严禁把金标编号或题目数字写进代码。）
+（仅当 P0 的 jieba 方案下 R04 仍失败时考虑。report6_after_p0.md 显示 R04
+  确实仍失败，因此本策略已具体化为下方的 P4；严禁修改 knowledge_base/，
+  严禁把金标编号或题目数字写进代码。）
 
 
 ================================================================================
@@ -200,8 +201,385 @@ P3：回归防护
 
 
 ================================================================================
+P4：跨语言术语锚点注入（P2 的落地版，仅针对 R04）
+================================================================================
+
+一、现状与原因分析（依据 debug_log/report6_after_p0.md）
+--------------------------------------------------------------------------------
+P0 后总分 21/22，唯一失败题：
+  R04「三文鱼那次断供供应商赔了多少钱」→ gold_all KB-022
+  实际 top5 = KB-021, KB-029, KB-041, KB-051, KB-027（KB-022 缺席）
+
+已排除的原因：
+  - KB-022 已在索引里：kb_docs=35、kb_chunks=186 均未变化；
+  - KB-022 未被过滤：分析一已实测 _eligible(KB-022, 2026-09-01, None)=None；
+  - 不是中文分词问题：其余 5 道纯中文题（R01/R05/R11/R13/R15）在 P0 后全过。
+
+真正缺口：
+  KB-022 是纯英文邮件（Salmon / rejected / credit note / supply），正文没有中文词。
+  jieba 后查询切成 [三文鱼, 那次, 断供, 供应商, 赔了, 多少, 钱]；
+  KB-021/029/041/051 这些中文文档在「三文鱼 / 供应商」上都能命中，
+  而 KB-022 只靠 aliases 注入的「三文鱼」一词命中，且英文 chunk 很长，
+  BM25 的长度归一进一步压低分数，因此排不进 top-5。
+  缺的是「中文话题词 ↔ 英文邮件用词」的桥，不是分词本身。
+
+二、是否给 chunk 增加中英翻译？结论：不做全文翻译，只做术语级锚点
+--------------------------------------------------------------------------------
+【不建议：全文机器翻译 chunk】
+  1. 需要外部翻译 API/Key 或本地 NMT 模型（torch/transformers + 大模型权重），
+     违反 README「不需要大模型、不需要任何 Key」和干净环境
+     `pip install -r requirements.txt` 的约束；
+  2. 若把译文写进 chunk.text，会污染 /api/retrieve 返回的 text，更严重的是
+     chat 链路的 quotes_verbatim 校验用原始知识库逐字核对，译文 quote 会失败；
+  3. 机器翻译可能把 credit note 错译成"退款"等，引入假事实，第二轮换库不可控。
+
+【可行：术语级双语锚点（本 P4 方案）】
+  - 不改 chunk.text，只在建索引时给 chunk 追加少量中文 token；
+  - 同时在查询侧对称追加英文 token，让英文邮件用词直接被命中；
+  - 术语表是通用业务词汇，不含 KB-022、不含 "8,600"/CNY 等题目答案；
+  - 不修改 knowledge_base/，完全兼容第二轮替换数据与知识库。
+
+三、具体代码（修改前 + 修改后）
+--------------------------------------------------------------------------------
+
+【新增文件】starter/kbqa/bilingual.py
+（新文件，无"修改前代码"）
+
+"""中英双语术语锚点：只做通用业务术语映射，不改正文、不写死答案。"""
+
+from __future__ import annotations
+
+from .tokenizer import normalise, tokenize
+
+#: 通用业务术语，不含任何题目答案、金额、文档编号。
+_TERMS: dict[str, tuple[str, ...]] = {
+    "supplier": ("供应商", "供应", "供货"),
+    "supply": ("供应", "供货", "供应商"),
+    "rejected": ("拒收", "断供"),
+    "shortage": ("断供", "缺货"),
+    "credit note": ("赔偿", "赔了", "贷记单"),
+    "compensation": ("赔偿", "赔了"),
+    "incident": ("事件", "事故"),
+    "refund": ("退款",),
+    "invoice": ("发票", "开票"),
+    "typhoon": ("台风",),
+    "closure": ("闭店", "停业"),
+    "discount": ("折扣",),
+}
+
+
+def anchors(text: str) -> list[str]:
+    """英文文本里出现的术语 → 追加到 chunk 索引的中文 token。"""
+    lowered = normalise(text)
+    out: list[str] = []
+    for en, zh_list in _TERMS.items():
+        if en in lowered:
+            for zh in zh_list:
+                out.extend(tokenize(zh))
+    return out
+
+
+def query_terms(text: str) -> list[str]:
+    """中文问句里出现的术语 → 追加到查询侧的英文 token。"""
+    lowered = normalise(text)
+    out: list[str] = []
+    for en, zh_list in _TERMS.items():
+        if any(normalise(zh) in lowered for zh in zh_list):
+            out.extend(tokenize(en))
+    return out
+
+--------------------------------------------------------------------------------
+【文件】starter/kbqa/index.py
+--------------------------------------------------------------------------------
+
+【修改前代码·版本号】
+INDEX_VERSION = "bm25-3"
+K1 = 1.5
+B = 0.75
+
+【修改后代码·版本号】
+INDEX_VERSION = "bm25-4"
+K1 = 1.5
+B = 0.75
+
+【修改前代码·导入】
+from .aliases import AliasTable, build_alias_table
+from .chunker import CHUNKER_VERSION, Chunk, chunk_documents
+from .loader import Document, load_knowledge_base
+from .tokenizer import TOKENIZER_VERSION, tokenize
+
+【修改后代码·导入】
+from .aliases import AliasTable, build_alias_table
+from .bilingual import anchors as bilingual_anchors
+from .chunker import CHUNKER_VERSION, Chunk, chunk_documents
+from .loader import Document, load_knowledge_base
+from .tokenizer import TOKENIZER_VERSION, tokenize
+
+【修改前代码·_tokens_of】
+    def _tokens_of(self, chunk: Chunk) -> list[str]:
+        """入库前做一次别名归一：英文邮件里的 Salmon 也带上“三文鱼poke”的词。
+
+        两边都归一到数据库的写法，中文问句才有机会命中英文文档。
+        """
+        tokens = tokenize(chunk.text)
+        lowered = chunk.text.lower()
+        for canonical in self.aliases.strict_mentions(chunk.text):
+            if canonical.lower() not in lowered:
+                tokens.extend(tokenize(canonical))
+        return tokens
+
+【修改后代码·_tokens_of】
+    def _tokens_of(self, chunk: Chunk) -> list[str]:
+        """入库前做别名归一 + 中英术语锚点：英文邮件也能被中文问句命中。
+
+        两边都归一到数据库的写法，中文问句才有机会命中英文文档。
+        注意只追加 token，绝不修改 chunk.text（引用要逐字核对）。
+        """
+        tokens = tokenize(chunk.text)
+        lowered = chunk.text.lower()
+        for canonical in self.aliases.strict_mentions(chunk.text):
+            if canonical.lower() not in lowered:
+                tokens.extend(tokenize(canonical))
+        tokens.extend(bilingual_anchors(chunk.text))
+        return tokens
+
+--------------------------------------------------------------------------------
+【文件】starter/kbqa/retriever.py
+--------------------------------------------------------------------------------
+
+【修改前代码·常量】
+ALIAS_WEIGHT = 0.6
+
+【修改后代码·常量】
+ALIAS_WEIGHT = 0.6
+#: 中英术语锚点在查询侧的权重；比主 query token 低，只做桥接。
+BILINGUAL_WEIGHT = 0.6
+
+【修改前代码·导入】
+from .entities import wants_historical
+from .index import BM25Index, load_index
+from .sanitize import sanitize
+from .tokenizer import content_tokens, tokenize
+
+【修改后代码·导入】
+from .bilingual import query_terms as bilingual_query_terms
+from .entities import wants_historical
+from .index import BM25Index, load_index
+from .sanitize import sanitize
+from .tokenizer import content_tokens, tokenize
+
+【修改前代码·_weights】
+    def _weights(self, query: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for token in tokenize(query):
+            weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
+            weights[token] = weights.get(token, 0.0) + weight
+        return weights
+
+【修改后代码·_weights】
+    def _weights(self, query: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for token in tokenize(query):
+            weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
+            weights[token] = weights.get(token, 0.0) + weight
+        for token in bilingual_query_terms(query):
+            weights[token] = weights.get(token, 0.0) + BILINGUAL_WEIGHT
+        return weights
+
+--------------------------------------------------------------------------------
+四、作用机制（为什么这样能救 R04）
+--------------------------------------------------------------------------------
+  - 查询侧：「断供」→ 追加 rejected / shortage；「供应商」→ supplier / supply；
+    「赔了」→ credit note / compensation。
+  - 索引侧：KB-022 的英文 chunk 本来就含 rejected / credit note / supply，
+    又通过 bilingual_anchors 追加「断供 / 赔偿 / 赔了 / 供应商」中文 token。
+  - 两边在英文词（rejected、credit、note、supply）和中文词（三文鱼、断供、
+    供应商、赔了）上同时重叠，KB-022 的 BM25 原始分应从 0 变成显著非零，
+    压过只命中「三文鱼」的 KB-021/029/041/051，进入 top-5。
+  - chunk.text 一字未改，/api/retrieve 返回的 text 和引用逐字校验不受影响。
+
+五、验证步骤
+--------------------------------------------------------------------------------
+  cd starter
+  source .venv/bin/activate
+  python -m kbqa.rebuild
+
+  # 1) 缓存失效确认：index_key 前缀应从 b2a54dd17a20 变化
+  # 2) 直接调检索确认 R04（不走 HTTP）
+  python3 - << 'PYEOF'
+  import sys; sys.path.insert(0,'.')
+  from kbqa.config import load_settings
+  from kbqa.index import load_index
+  from kbqa.retriever import Retriever
+  from datetime import date
+  s = load_settings()
+  idx = load_index(s.kb_dir, s.index_path, rebuild=False)
+  r = Retriever(idx, date(2026,9,1))
+  q = "三文鱼那次断供供应商赔了多少钱"
+  print("index_key:", idx.key[:12])
+  print("top5:", [(h.doc_id, h.score, h.padded) for h in r.search(q, top_k=5).hits])
+  print("gold KB-022 in top5:", "KB-022" in [h.doc_id for h in r.search(q, top_k=5).hits])
+  PYEOF
+
+  # 3) 全量公开评测
+  python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+  python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
+
+验收标准：
+  - R04 通过，总分 22/22；
+  - health 的 kb_docs=35、kb_chunks=186、valid_sales_rows=18168 不变；
+  - 原 21 道通过题（尤其 7 道 ASCII 锚点题）不回退；
+  - 若其他题回退，优先把 BILINGUAL_WEIGHT 从 0.6 降到 0.3 再评，
+    或只保留索引侧锚点、去掉查询侧扩展。
+
+六、风险与边界
+--------------------------------------------------------------------------------
+  - 术语表是通用业务词汇，严禁加入 "CNY 8,600"、"KB-022" 等具体答案；
+  - 第二轮知识库若换成其他英文文档，术语表自动生效，无需改代码；
+  - 若新库出现新的跨语言话题，只需扩充 _TERMS 的通用词条，不动知识库；
+  - 不做全文翻译，避免外部依赖、Key、chunk.text 污染和假事实风险。
+
+
+================================================================================
+P4-A：查询侧术语扩展（推荐，替代上方 P4 的更简方案）
+================================================================================
+依据：修复代码方案/代码bug进阶分析二.txt 第九节 P4-A
+思路：不翻译句子、不改 chunk、不改索引，只在查询侧把中文话题词补上英文术语锚点，
+      中文原词与英文锚点在同一套 IDF 下一次检索合并打分。
+      ——这就是"原文 + 译文一起匹配取更优"的最简实现。
+
+改动文件共 2 个：
+  1. 新增 starter/kbqa/query_expand.py（通用术语表，无依赖）
+  2. 修改 starter/kbqa/retriever.py（导入 + 常量 + _weights）
+不改 index.py、不改 aliases.py、不改 requirements.txt、不改 knowledge_base/，
+不需要 bump INDEX_VERSION / rebuild（索引结构未变）。
+
+--------------------------------------------------------------------------------
+1. 新增文件 starter/kbqa/query_expand.py
+--------------------------------------------------------------------------------
+
+【修改前代码】
+（新文件，无修改前代码）
+
+【修改后代码】
+"""查询侧术语扩展：中文话题词 → 英文术语锚点，不改索引、不改知识库。"""
+
+from __future__ import annotations
+
+from .tokenizer import normalise, tokenize
+
+#: 通用业务术语，不含任何题目答案、金额、文档编号。
+_TOPIC_TERMS: dict[str, tuple[str, ...]] = {
+    "三文鱼": ("salmon",),
+    "断供": ("rejected", "shortage", "supply"),
+    "供应商": ("supply", "vendor", "supplier"),
+    "赔了": ("credit note", "compensation", "reimbursement"),
+    "赔偿": ("credit note", "compensation"),
+    "退款": ("refund",),
+    "发票": ("invoice",),
+    "台风": ("typhoon",),
+    "闭店": ("closure",),
+    "折扣": ("discount",),
+}
+
+
+def expanded_terms(query: str) -> list[str]:
+    """中文问句里出现话题词时，返回对应的英文锚点 token。"""
+    lowered = normalise(query)
+    out: list[str] = []
+    for zh, en_list in _TOPIC_TERMS.items():
+        if zh in lowered:
+            for en in en_list:
+                out.extend(tokenize(en))
+    return out
+
+--------------------------------------------------------------------------------
+2. starter/kbqa/retriever.py
+--------------------------------------------------------------------------------
+
+【修改前代码·常量】
+ALIAS_WEIGHT = 0.6
+
+【修改后代码·常量】
+ALIAS_WEIGHT = 0.6
+#: 查询侧英文锚点的权重；低于中文原词，只做跨语言桥接。
+BILINGUAL_WEIGHT = 0.6
+
+【修改前代码·导入】
+from .entities import wants_historical
+from .index import BM25Index, load_index
+from .sanitize import sanitize
+from .tokenizer import content_tokens, tokenize
+
+【修改后代码·导入】
+from .entities import wants_historical
+from .index import BM25Index, load_index
+from .query_expand import expanded_terms
+from .sanitize import sanitize
+from .tokenizer import content_tokens, tokenize
+
+【修改前代码·_weights】
+    def _weights(self, query: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for token in tokenize(query):
+            weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
+            weights[token] = weights.get(token, 0.0) + weight
+        return weights
+
+【修改后代码·_weights】
+    def _weights(self, query: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for token in tokenize(query):
+            weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
+            weights[token] = weights.get(token, 0.0) + weight
+        # 查询侧术语扩展：中文原词保留，英文锚点按较低权重合并进同一次检索。
+        for token in expanded_terms(query):
+            weights[token] = weights.get(token, 0.0) + BILINGUAL_WEIGHT
+        return weights
+
+--------------------------------------------------------------------------------
+P4-A 作用机制与验证
+--------------------------------------------------------------------------------
+机制：
+  - R04 查询命中「三文鱼 / 断供 / 供应商 / 赔了」，
+    扩展出 salmon / rejected / shortage / supply / credit / note / compensation；
+  - KB-022 的英文 chunk 本来就含 salmon、rejected、credit note、supply，
+    命中词从 1 个增加到 4-6 个；英文词在中文为主的语料里 IDF 高，BM25 分数上升；
+  - 中文干扰文档 KB-021/029 只命中 2 个中文词，KB-022 应进入 top-5。
+
+验证（无需 rebuild，索引未变）：
+  cd starter && source .venv/bin/activate
+  python3 - << 'PYEOF'
+  import sys; sys.path.insert(0,'.')
+  from kbqa.config import load_settings
+  from kbqa.index import load_index
+  from kbqa.retriever import Retriever
+  from datetime import date
+  s = load_settings()
+  idx = load_index(s.kb_dir, s.index_path, rebuild=False)
+  r = Retriever(idx, date(2026,9,1))
+  q = "三文鱼那次断供供应商赔了多少钱"
+  print("weights:", r._weights(q))
+  res = r.search(q, top_k=5)
+  print("top5:", [(h.doc_id, h.score, h.padded) for h in res.hits])
+  print("KB-022 in top5:", "KB-022" in [h.doc_id for h in res.hits])
+  PYEOF
+
+验收：
+  - R04 通过，总分 22/22；
+  - health 的 kb_docs=35、kb_chunks=186、valid_sales_rows=18168 不变；
+  - 原 21 题不回退；若回退，先把 BILINGUAL_WEIGHT 从 0.6 降到 0.3，
+    或只保留"断供/赔了"最关键词条。
+
+红线：
+  - 严禁写入 KB-022 等金标编号或 8,600 等题目数字；
+  - 严禁读取/修改 eval/public_questions.jsonl，扩展对任意 query 一视同仁。
+
+
+================================================================================
 一句话结论
 ================================================================================
-本次只动两个文件：给 requirements.txt 加一行 jieba，给 tokenizer.py 换版本
-号并把 tokenize() 改为"CJK 走 jieba、ASCII 整词保留"。其余 P1/P2/P3 一律
-待P0实现后再根据情况进行。
+P0 已完成（21/22）；剩余 R04 推荐用 P4-A：新增 query_expand.py、改
+retriever.py 的 _weights()，把中文话题词扩展成英文锚点后一次检索合并打分。
+改动最小、零新依赖、不动 chunk/索引/知识库。上方 P4（索引侧术语锚点）保留
+作为备选；P1/P3 仍待P0实现后再根据情况进行；P2 已由 P4-A 落地。

@@ -408,6 +408,137 @@ P3（回归防护）
     防第二轮"同大小、保留 mtime"替换知识库时缓存不失效。
 
 
+P4：英文 chunk 话题级中文桥接（P0 后仅 R04 未解时）
+========================================================
+
+P0 后评测结果：21/22（95.5%），仅 R04 未解。诊断结论如下：
+
+### P4 触发条件（实测确认）
+P0 之后 5/6 通过，R04 仍失败。诊断 R04 完整链路：
+
+  查询："三文鱼那次断供供应商赔了多少钱"
+  tokenize(q) = ['三文鱼', '那次', '断供', '供应商', '赔', '了', '多少', '钱']
+
+  KB-022（英文邮件，R04 金标）：
+    文档类型：纯英文 Supplier Email（KB-022_Supplier_Email_Salmon_Incident.txt）
+    bridge 机制已生效：salmon → distinctive_tokens → canonical「三文鱼poke」→
+      tokenize → ['三文鱼', 'poke']
+    KB-022 每个 chunk 的 overlap（query ∩ tokens）= {'三文鱼'} ← 仅 1 词命中
+    best_chunk_raw_score = 2.4268
+
+  KB-021（中文停售通知，非金标）：
+    文档类型：中文内部通知
+    raw overlap = {'三文鱼', '供应商'} ← 2 词直接命中
+    best_chunk_raw_score = 7.7699
+
+  KB-029（中文运营纪要，非金标）：
+    raw overlap = {'三文鱼', '供应商'} ← 2 词直接命中
+    best_chunk_raw_score = 5.6711
+
+  retriever.search top-5（R04）：KB-021#3(10.49), KB-029#3(7.66), KB-041#1(7.26),
+    KB-051#3(5.51), KB-027#3(5.44)
+  KB-022 在 retriever 里排第 #12，adjusted_score=3.28
+
+### 为什么翻译不是最优解
+有人建议"给英文 chunk 加翻译"。分析：
+
+  1. KB-022 原文里「赔偿」对应 "credit note" — 翻译能帮上（译出「赔偿」）
+     「断供」对应 "reefer failure" / "consignment rejected" — 翻译可能译出「断供」
+     「钱」对应 "CNY 8,600" — 数字能保留
+     「供应商」—— KB-022 里根本没有 "supplier" 这个词，写的是公司名
+     "Tasman Cold Chain Seafood"，翻译也不会凭空变出「供应商」
+
+  2. 翻译的成本/噪声问题：
+     • 需要引入翻译库（translate / argostranslate / LLM 调用），
+       增加依赖和响应延迟
+     • 整句翻译会引入大量无关中文 token，稀释 BM25 tf
+     • 翻译质量不可控（"reefer failure" 可能被译成「冷藏车故障」而
+       不是「断供」，"credit note" 可能译成「贷项通知单」）
+
+  3. 翻译最多让 KB-022 从 1 词命中 → 2-3 词命中，而 KB-021/029 已经
+     是 2 词命中。能否翻盘不确定，风险收益比差。
+
+**结论：全句翻译不是最优解。**
+
+### P4 方案：话题级英文→中文桥接 + 误桥接清理
+
+#### P4-A（铺垫）：修 distinctive_tokens 的误桥接 Bug
+
+  根因：distinctive_tokens()（aliases.py:92-113）把每个单独 token 都
+       独立归给 canonical，不检查"该 canonical 的完整别名短语是否在
+       正文里出现"。
+
+  冷萃乌龙茶的别名是 "Cold Brew Oolong"，被 tokenize 成三个独立 token：
+    'cold' → holders={'冷萃乌龙茶'}  → 进入 distinctive_tokens ✅（错误）
+    'brew' → holders={'冷萃乌龙茶'}  → 进入 distinctive_tokens ✅（错误）
+    'oolong' → holders={'冷萃乌龙茶'} → 进入 distinctive_tokens ✅（正确）
+
+  KB-022 邮件里有 7 处 "cold"（cold chain、cold store、公司名 Tasman Cold
+  Chain Seafood），0 处 "brew"，0 处 "oolong"。但 strict_mentions()
+  仍然触发了冷萃乌龙茶的桥接，每个 chunk 平白多了 3 个中文噪声 token。
+
+  修复方案：给 distinctive_tokens() 加一个"触发前置"——对多词别名
+  （canonical 有 ≥2 个英文 token 的情况），只在该别名的**全部**英文 token
+  都在正文里出现时才允许单独 token 触发桥接。
+
+  代码位置：aliases.py distinctive_tokens() → strict_mentions() 的调用处
+
+#### P4-B（核心）：话题级英文→中文桥接
+
+  触发条件（index.py _tokens_of() 里判断）：
+    chunk.text 里 ASCII 字符占比 ≥ 70%（纯英文文档的启发式判定）
+
+  实现方式（index.py _tokens_of() 追加）：
+    在 aliases.strict_mentions() 之后，用代码侧维护的话题词典做第二轮桥接：
+
+    _TOPIC_BRIDGE = [
+        ("credit note", ["赔偿", "退款"]),
+        ("compensat",   ["赔偿"]),     # 含 compensate / compensation
+        ("reimburs",    ["赔偿"]),     # 含 reimburse / reimbursement
+        ("supplier",    ["供应商"]),
+        ("vendor",      ["供应商"]),
+        ("rejected",    ["拒绝", "断供"]),
+        ("failure",     ["故障", "断供"]),
+        ("destroyed",   ["销毁", "处理"]),
+        ("cny",         ["钱", "金额"]),
+    ]
+
+    匹配逻辑：lowered_text 里出现英文触发词（子串/词边界匹配），
+    则把对应的中文话题词追加进 tokens。
+
+  零新依赖：纯 re + dict，不改 requirements.txt。
+  零知识库修改：完全不碰 knowledge_base/。
+  不影响中文文档：ASCII < 70% 的 chunk 不触发话题桥接。
+
+### P4 预期效果（实测模拟）
+
+  修复后 KB-022 每个 chunk 的 overlap（query ∩ tokens）：
+    修复前：{'三文鱼'}                           ← 1 词命中，best_raw=2.43
+    修复后：{'三文鱼', '赔偿', '断供', '钱'}      ← 4 词命中
+
+  误桥接清理后，每个 chunk 去掉 3 个噪声 token（冷萃/乌龙/茶），
+  「三文鱼」在 tf 里的占比微升。
+
+  预期 best_chunk_raw_score 从 2.43 涨到 ≈ 5-8 区间，超过 KB-041
+  的 5.38，挤进 top-5 → R04 从 0 分变 1 分。
+
+  P4 改完后总分预期：**22/22（100%）**。
+
+### P4 改动文件清单
+  • starter/kbqa/aliases.py：distinctive_tokens() 加触发前置
+  • starter/kbqa/index.py：_tokens_of() 加话题桥接逻辑
+  • （可选）INDEX_VERSION bump 触发 rebuild 保障
+
+### P4 验收命令
+  rebuild → health 不变 → R04 验收 → pytest → 公开评测 → 写 DEBUG_LOG7.md
+
+  rebuild：python3 -m kbqa.rebuild
+  health：确认 kb_docs=35, kb_chunks=186, index_key 变化
+  R04 验收：Retriever.search("三文鱼那次断供供应商赔了多少钱", top_k=5)
+            → 'KB-022' in [h.doc_id for h in res.hits]
+  全量：pytest tests/ + pytest eval/tests/ + HTTP 公开评测
+
+
 --------------------------------------------------------------------------------
 七、失败 6 题逐项归因与 P0 验收预期
 --------------------------------------------------------------------------------

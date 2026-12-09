@@ -1,272 +1,10 @@
 代码进阶修复方案一（合并版）
 ==================================================
-生成日期：2026-12-08
+生成日期：2026-12-09
 对应分析文档：修复代码方案/代码bug进阶分析一(融合后).txt
 合并自：代码进阶修复方案一.txt + 代码进阶修复方案二.txt
 原则：P1/P2/P3 统一标注"待P0实现后再根据情况进行"
-
-
-================================================================================
-P0：jieba 中文分词 + ASCII 整词保留（立即执行）
-================================================================================
-
-修改文件共 2 个：
-  1. starter/requirements.txt      —— 新增 jieba 依赖
-  2. starter/kbqa/tokenizer.py     —— 版本号 + tokenize() 重写
-
-前置命令（一次性）：
-  cd starter && source .venv/bin/activate && pip install -r requirements.txt
-
-
---------------------------------------------------------------------------------
-1. starter/requirements.txt
---------------------------------------------------------------------------------
-
-【修改前代码】
-fastapi
-uvicorn
-httpx
-pytest
-
-【修改后代码】
-fastapi
-uvicorn
-httpx
-pytest
-jieba
-
-【修改说明】
-- jieba 是纯 Python 包，无编译依赖，pip 可秒级安装；
-- 不修改 eval/、data/、knowledge_base/ 中的任何文件；
-- 第二轮干净环境按 README 的 setup 流程执行
-  `pip install -r requirements.txt` 会自动装好，修复可移植。
-
-
---------------------------------------------------------------------------------
-2. starter/kbqa/tokenizer.py
---------------------------------------------------------------------------------
-
-【修改前代码】（当前完整文件，34 行）
-"""分词。"""
-
-from __future__ import annotations
-
-import unicodedata
-
-#: 分词规则变了，索引缓存必须失效。
-TOKENIZER_VERSION = "tokenizer-2"
-
-#: 中文里几乎不携带信息的字。只用在"查询覆盖率"上，索引照常保留全部词。
-STOP_CHARS = frozenset("的了吗呢是在有和与及或就都也还把被给对从向于个些这那哪什么怎样如何多少几请帮我你他它可以能要想会一下少吧啊呀们么样过得着为所")
-STOP_WORDS = frozenset("the a an of to in is are and or for on at it this that how what".split())
-
-
-def normalise(text: str) -> str:
-    """全角转半角、统一大小写，比较与分词都走这一层。"""
-    return unicodedata.normalize("NFKC", text or "").lower()
-
-
-def tokenize(text: str) -> list[str]:
-    """按空白切词，直接喂给 BM25。"""
-    return normalise(text).split()
-
-
-def content_tokens(text: str) -> list[str]:
-    """去掉虚词之后的查询词，用来算"这个问题被文档覆盖了多少"。"""
-    kept = []
-    for token in tokenize(text):
-        if token in STOP_WORDS:
-            continue
-        if all(char in STOP_CHARS for char in token):
-            continue
-        kept.append(token)
-    return kept
-
-
-【修改后代码】（完整文件，47 行）
-"""分词。"""
-
-from __future__ import annotations
-
-import re
-import unicodedata
-
-import jieba
-
-#: 分词规则变了，索引缓存必须失效。
-TOKENIZER_VERSION = "tokenizer-3"
-
-#: 中文里几乎不携带信息的字。只用在"查询覆盖率"上，索引照常保留全部词。
-STOP_CHARS = frozenset("的了吗呢是在有和与及或就都也还把被给对从向于个些这那哪什么怎样如何多少几请帮我你他它可以能要想会一下少吧啊呀们么样过得着为所")
-STOP_WORDS = frozenset("the a an of to in is are and or for on at it this that how what".split())
-
-#: 只把 CJK 连续片段与 ASCII/数字片段送进分词；标点、空白自然成为分隔符。
-#: ASCII 片段保留整词，保住 R02/R03/R07/R08/R10/R12/R14 的英文/数字锚点。
-_SEGMENT_RE = re.compile(r"[\u3400-\u9fff]+|[a-z0-9]+(?:[-./][a-z0-9]+)*")
-
-
-def normalise(text: str) -> str:
-    """全角转半角、统一大小写，比较与分词都走这一层。"""
-    return unicodedata.normalize("NFKC", text or "").lower()
-
-
-def _is_cjk(segment: str) -> bool:
-    return bool(segment) and "\u3400" <= segment[0] <= "\u9fff"
-
-
-def tokenize(text: str) -> list[str]:
-    """中文用 jieba 切词、英文与数字整词保留，直接喂给 BM25。"""
-    tokens: list[str] = []
-    for segment in _SEGMENT_RE.findall(normalise(text)):
-        if _is_cjk(segment):
-            tokens.extend(jieba.cut(segment))
-        else:
-            tokens.append(segment)
-    return [token for token in tokens if token]
-
-
-def content_tokens(text: str) -> list[str]:
-    """去掉虚词之后的查询词，用来算"这个问题被文档覆盖了多少"。"""
-    kept = []
-    for token in tokenize(text):
-        if token in STOP_WORDS:
-            continue
-        if all(char in STOP_CHARS for char in token):
-            continue
-        kept.append(token)
-    return kept
-
-
-【修改说明】
-1. `TOKENIZER_VERSION` 从 "tokenizer-2" 改为 "tokenizer-3"：
-   index.py:26 的 content_key() 会把版本号纳入哈希，确保 rebuild 时索引缓存失效，
-   重建后新旧分词不会混用（这正是 Bug①② 的教训）。
-2. `_SEGMENT_RE` 把文本切成两类片段：
-   - CJK 连续片段（\u3400-\u9fff）：交给 jieba.cut 做语义分词；
-   - ASCII/数字片段（含 - . / 连接，如 v2、500、S04、kb-001、Cold Brew 里的词）：
-     整词保留，不改变现有 7 道靠 ASCII 锚点通过的检索题行为。
-3. 标点（如中文逗号经 NFKC 变成 ","）和空白不进入正则，自然成为分隔符，
-   不再产生"外卖订单在送达后,超过..."这类带标点的超长 token。
-4. `normalise()`、`STOP_CHARS`、`STOP_WORDS`、`content_tokens()` 语义保持不变；
-   `STOP_CHARS` 继续只作用于查询覆盖率，不从索引里删词。
-5. 对 R04 的作用：index.py:71-81 的 `_tokens_of()` 会把
-   aliases.strict_mentions() 识别到的 canonical「三文鱼poke」追加进 KB-022 的
-   tokens；新 tokenize 将其切成 ['三文鱼', 'poke']，查询「三文鱼那次断供…」
-   也能切出「三文鱼」，从而产生完整词重叠。
-
-
---------------------------------------------------------------------------------
-tokenize 输出示例（修改前 vs 修改后）
---------------------------------------------------------------------------------
-
-  修改前 tokenize("外卖订单多久内可以申请退款")
-    → ['外卖订单多久内可以申请退款']                  # 1 个超长 token
-
-  修改后 tokenize("外卖订单多久内可以申请退款")
-    → ['外卖', '订单', '多久', '内', '可以', '申请', '退款']  # 7 个独立 token
-
-  修改前 tokenize("三文鱼poke")
-    → ['三文鱼poke']                                  # 1 个超长 token
-
-  修改后 tokenize("三文鱼poke")
-    → ['三文鱼', 'poke']                              # jieba 自动正确切分
-
-  修改前 tokenize("Salmon HU-8842")
-    → ['salmon', 'hu-8842']                           # 恰好可接受
-
-  修改后 tokenize("Salmon HU-8842")
-    → ['salmon', 'hu-8842']                           # 完全一致
-
-
-================================================================================
-P0 实施步骤与验收
-================================================================================
-
-步骤 1：安装依赖
-  cd starter && source .venv/bin/activate && pip install -r requirements.txt
-
-步骤 2：改 tokenizer.py
-  —— 直接用上面【修改后代码】替换整个文件，保存。
-
-步骤 3：快速验证分词效果（粒度最细，改完先测这个）
-  cd starter && source .venv/bin/activate
-  python3 -c "from kbqa.tokenizer import tokenize; print(tokenize('三文鱼poke')); print(tokenize('发票怎么开')); print(tokenize('员工折扣几折，能不能和活动叠加'))"
-  # 预期：['三文鱼', 'poke'] / ['发票', '怎么', '开'] / ['员工', '折扣', '几折', '能', '不能', '和', '活动', '叠加']
-
-步骤 4：重建索引（版本号 bump 自动触发 content_key 变化）
-  python -m kbqa.rebuild
-  # 预期输出：索引完成：35 篇文档，186 个片段，缓存键 <新 hash>
-
-步骤 5：health 指标不变验证
-  python - << 'PYEOF'
-  from kbqa.config import load_settings
-  from kbqa.index import load_index
-  from pathlib import Path
-  s = load_settings()
-  idx = load_index(s.kb_dir, s.index_path, rebuild=False)
-  assert Path(s.index_path).exists()
-  print(f"kb_docs={len(idx.docs_meta)} (预期 35)")
-  print(f"kb_chunks={len(idx.chunks)} (预期 186)")
-  print(f"index_key={idx.key[:20]}... (应与修复前不同)")
-  assert len(idx.docs_meta) == 35
-  assert len(idx.chunks) == 186
-  print("✅ health 指标不变")
-  PYEOF
-
-步骤 6：6 道失败题验收（直接调 Python API，粒度中等）
-  python3 - << 'PYEOF'
-  from kbqa.config import load_settings
-  from kbqa.index import load_index
-  from kbqa.retriever import Retriever
-  from datetime import date
-
-  s = load_settings()
-  idx = load_index(s.kb_dir, s.index_path, rebuild=False)
-  r = Retriever(idx, date(2026, 9, 1))
-
-  questions = [
-      ("R01", "外卖订单多久内可以申请退款",          ["KB-013"], "all"),
-      ("R04", "三文鱼那次断供供应商赔了多少钱",       ["KB-022"], "all"),
-      ("R05", "发票怎么开",                          ["KB-061"], "all"),
-      ("R11", "冷萃乌龙茶首月的目标销量是多少",       ["KB-028"], "all"),
-      ("R13", "台风那天几点提前闭店",                 ["KB-026", "KB-053"], "any"),
-      ("R15", "员工折扣几折能不能和活动叠加",         ["KB-014"], "all"),
-  ]
-
-  ok_total = 0
-  for qid, q, gold, mode in questions:
-      raw = idx.score_terms(r._weights(q))
-      top_raw = sorted(raw.items(), key=lambda x: -x[1])[:5]
-      zero = all(abs(v) < 1e-9 for _, v in top_raw)
-      res = r.search(q, top_k=5)
-      docs = [h.doc_id for h in res.hits]
-      passed = (all(g in docs for g in gold) if mode == "all"
-                else any(g in docs for g in gold))
-      mark = "✅" if passed else "❌"
-      if passed:
-          ok_total += 1
-      print(f"  {mark} {qid}: BM25全0={zero}, gold_in_top5={passed}, top5={docs}")
-
-  print(f"\n结果：{ok_total}/6 通过")
-  if ok_total == 6:
-      print("🎉 P0 目标达成！全部 6 题从失败转绿")
-  else:
-      print("⚠️ 还有失败题，检查对应环节")
-  PYEOF
-
-步骤 7：完整 pytest + 公开评测（粒度最粗）
-  python -m pytest tests/ -v                    # 预期 17 passed
-  python3 -m pytest eval/tests/ -v              # 预期 106 passed, 36 subtests passed
-
-  # 启动服务 + 跑公开评测（两个终端）
-  python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
-  python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
-
-验收关注点：
-  - health: kb_docs=35、kb_chunks=186 保持不变；
-  - index_key 前缀应从 d57750abb040 变化（证明分词规则变更触发了重建）；
-  - retrieval 从 9/15 提升到预期 15/15，重点看 R01/R04/R05/R11/R13/R15；
-  - 原已通过的 9 题（尤其 7 道 ASCII 锚点题）不应回退。
+注：P0方案已移动到"修复代码方案/代码进阶修复（P0）.md"中
 
 
 ================================================================================
@@ -280,12 +18,283 @@ P1：padded 兜底修正
 
 
 ================================================================================
-P2：跨语言桥接补丁
+P2 / P4-A：查询侧翻译扩展（httpx 直连 MyMemory + LRU 缓存 + 真 timeout）
 ================================================================================
-待P0实现后再根据情况进行
+触发条件：P0（jieba 中文分词）完成后，公开评测 21/22，仅 R04 未解。
 
-（仅当 P0 的 jieba 方案下 R04 仍失败时考虑；当前不给出代码。
-  严禁修改 knowledge_base/，严禁把金标编号或题目数字写进代码。）
+问题根因：
+  R04 "三文鱼那次断供供应商赔了多少钱" 是全中文查询 → jieba 分词后只有中文 token；
+  KB-022（三文鱼断供赔偿邮件）是纯英文文档 → tokens 全是英文；
+  aliases.py 只能做商品级（三文鱼→salmon）的 bridge，话题级（断供→rejected、
+  赔偿→compensation）完全没覆盖 → BM25 best_raw 只有 2.43，远低于竞争者。
+
+方案核心：
+  把中文查询翻译成英文，英文 token 直接喂给同一套 BM25 IDF 打分，一次检索合并。
+  用 httpx 直连 MyMemory（translate 库的底层 provider），自加真 timeout；
+  不依赖 translate 库（它底层 requests.get 没 timeout，网络一卡就无限等）。
+
+实测数据（MyMemory 直连，连续 10 次）：
+  延迟: 1.01-1.57s（稳定，timeout=5.0 真生效）
+  成功: 10/10（零失败）
+  R04 译文: "How much did the supplier pay in compensation for the
+            salmon supply interruption?"
+  与 KB-022 重叠词: compensation, salmon, supply（3 个）
+  注：R04 同时还能靠 aliases bridge 命中 salmon，翻译再补偿 compensation/supply。
+
+依赖：
+  零新依赖。httpx 已在 starter/.venv 中（P0 的 requirements.txt 引入）。
+  不写进 requirements.txt，离线环境不启用翻译即可。
+
+改动文件共 2 个：
+  1. 新增 starter/kbqa/query_expand.py
+  2. 修改 starter/kbqa/retriever.py（导入 + 常量 + _weights）
+不改 index.py、不改 aliases.py、不改 knowledge_base/，
+不需要 bump INDEX_VERSION / rebuild（索引结构未变）。
+
+
+--------------------------------------------------------------------------------
+1. 新增 starter/kbqa/query_expand.py
+--------------------------------------------------------------------------------
+
+【修改前代码】（文件不存在）
+（无）
+
+【修改后代码】（完整文件）
+"""查询侧翻译扩展：中文 → 英文，httpx 直连 MyMemory + LRU 缓存 + timeout。"""
+
+from __future__ import annotations
+
+import threading
+from collections import OrderedDict
+from typing import Optional
+
+import httpx
+
+from .tokenizer import content_tokens, normalise
+
+#: MyMemory 是 translate 库的底层 provider，稳定可用。
+#: 用 httpx.Client 直连，自加 timeout（translate 库底层没 timeout，网络会卡成死等）。
+_MYMEMORY_URL = "https://api.mymemory.translated.net/get"
+_REQUEST_TIMEOUT = 5.0
+
+#: LRU 缓存，最多 256 条，只缓存成功非空结果。
+_CACHE: OrderedDict[str, tuple[str, ...]] = OrderedDict()
+_CACHE_LOCK = threading.Lock()
+_MAX_CACHE = 256
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u3400" <= c <= "\u9fff" for c in text)
+
+
+def _translate(query: str) -> Optional[str]:
+    """直连 MyMemory 做整句翻译；任何异常都返回 None。"""
+    try:
+        with httpx.Client(timeout=httpx.Timeout(_REQUEST_TIMEOUT)) as client:
+            r = client.get(
+                _MYMEMORY_URL,
+                params={"q": query, "langpair": "zh-CN|en"},
+            )
+            r.raise_for_status()
+            return r.json()["responseData"]["translatedText"]
+    except Exception:
+        return None
+
+
+def expanded_terms(query: str) -> list[str]:
+    """中文查询 → 英文 token 列表；翻译失败返回空列表。"""
+    lowered = normalise(query)
+    if not _has_cjk(lowered):
+        return []
+
+    key = query.strip()
+    with _CACHE_LOCK:
+        if key in _CACHE:
+            _CACHE.move_to_end(key)
+            return list(_CACHE[key])
+
+    translated = _translate(query)
+    if not translated:
+        return []
+
+    terms = tuple(dict.fromkeys(content_tokens(translated)))
+    if not terms:
+        return []
+
+    with _CACHE_LOCK:
+        _CACHE[key] = terms
+        if len(_CACHE) > _MAX_CACHE:
+            _CACHE.popitem(last=False)
+    return list(terms)
+
+
+【修改说明】
+- 没有 dict 术语表，全靠运行时翻译；换库/换题自动适配，不需要手动更新；
+- translate 库底层是同一个 MyMemory provider，但 translate 库的 provider._make_request()
+  用的是 requests.get 没 timeout，网络抖动时会无限等；本方案用 httpx.Client(timeout=5.0)
+  直接可控；
+- 只缓存成功非空结果，一次网络失败不会污染缓存；
+- 纯英文查询（_has_cjk 为 False）直接跳过翻译，节省网络调用；
+- 任何异常（超时、HTTP 错误、JSON 解析失败、MyMemory 限流）都返回 []，
+  检索正常走中文原词，不崩溃不降级。
+
+
+--------------------------------------------------------------------------------
+2. starter/kbqa/retriever.py
+--------------------------------------------------------------------------------
+
+【修改前代码·导入区（L10-13）】
+from .entities import wants_historical
+from .index import BM25Index, load_index
+from .sanitize import sanitize
+from .tokenizer import content_tokens, tokenize
+
+【修改后代码·导入区（L10-14）】
+from .entities import wants_historical
+from .index import BM25Index, load_index
+from .query_expand import expanded_terms
+from .sanitize import sanitize
+from .tokenizer import content_tokens, tokenize
+
+
+【修改前代码·常量区（L15-17）】
+ALIAS_WEIGHT = 0.6
+#: 单字（"月""日""店"）在二元组的世界里基本是噪声，降权但不丢弃。
+SINGLE_CHAR_WEIGHT = 0.3
+
+【修改后代码·常量区（L15-18）】
+ALIAS_WEIGHT = 0.6
+#: 查询侧翻译锚点的权重；低于中文原词，只做跨语言桥接。
+TRANSLATE_WEIGHT = 0.6
+#: 单字（"月""日""店"）在二元组的世界里基本是噪声，降权但不丢弃。
+SINGLE_CHAR_WEIGHT = 0.3
+
+
+【修改前代码·_weights() 方法（L156-162）】
+    def _weights(self, query: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for token in tokenize(query):
+            weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
+            weights[token] = weights.get(token, 0.0) + weight
+        return weights
+
+【修改后代码·_weights() 方法（L157-165）】
+    def _weights(self, query: str) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for token in tokenize(query):
+            weight = SINGLE_CHAR_WEIGHT if len(token) == 1 else 1.0
+            weights[token] = weights.get(token, 0.0) + weight
+        # 查询侧翻译扩展：中文原词保留，翻译锚点按较低权重合并进同一次检索。
+        for token in expanded_terms(query):
+            weights[token] = weights.get(token, 0.0) + TRANSLATE_WEIGHT
+        return weights
+
+
+【修改说明】
+- 为什么不用 rebuild / bump 版本：本方案只改查询侧权重，不改 chunk.text、
+  不改 BM25Index 的 tokens、不改 tokenizer.py，索引结构与词频没变，
+  现有 .cache/index.json 可直接复用。
+- 为什么不做两次检索取 max：两次检索的分数来自不同词集、不同 IDF，
+  max() 不是严格可比的；合并进同一个 weights 字典后，中文原词与翻译锚点
+  在同一套 IDF 下打分，只需一次检索，逻辑更简单。
+
+
+================================================================================
+P2 / P4-A 实施步骤与验收
+================================================================================
+
+前置条件：P0（jieba 中文分词）已完成，公开评测 21/22，仅 R04 未解。
+
+步骤 0：确认依赖
+  cd starter && source .venv/bin/activate
+  # httpx 已在 venv 里（P0 的 requirements.txt 引入），不需要 pip install 新东西
+  python3 -c "import httpx; print('httpx', httpx.__version__)"
+  # 预期: httpx 0.29.x
+
+步骤 1：创建 query_expand.py
+  —— 新建文件 starter/kbqa/query_expand.py，直接写入上面【修改后代码】的完整内容。
+
+步骤 2：修改 retriever.py（3 处小改动）
+  a. 导入区：在 `from .index import BM25Index, load_index` 之后
+     加一行 `from .query_expand import expanded_terms`
+  b. 常量区：在 `ALIAS_WEIGHT = 0.6` 之后加两行
+     `#: 查询侧翻译锚点的权重；低于中文原词，只做跨语言桥接。`
+     `TRANSLATE_WEIGHT = 0.6`
+  c. _weights() 方法：在 `return weights` 之前加 3 行
+     `# 查询侧翻译扩展：中文原词保留，翻译锚点按较低权重合并进同一次检索。`
+     `for token in expanded_terms(query):`
+     `    weights[token] = weights.get(token, 0.0) + TRANSLATE_WEIGHT`
+
+步骤 3：快速验证翻译（粒度最细，改完先测这个）
+  cd starter && source .venv/bin/activate
+  python3 - << 'PYEOF'
+  from kbqa.query_expand import expanded_terms
+  import time
+
+  t0 = time.time()
+  r = expanded_terms("三文鱼那次断供供应商赔了多少钱")
+  dt = time.time() - t0
+  print(f"[第1次 {dt:.2f}s] 翻译锚点: {r}")
+  assert r, "翻译应该有结果"
+
+  t0 = time.time()
+  r2 = expanded_terms("三文鱼那次断供供应商赔了多少钱")
+  dt2 = time.time() - t0
+  print(f"[第2次 {dt2:.4f}s] 缓存命中: {r2}")
+  assert dt2 < 0.01, "缓存应该亚毫秒级"
+
+  r3 = expanded_terms("salmon supply")
+  print(f"[纯英文跳过] result: {r3}")
+  assert r3 == [], "纯英文应返回空"
+
+  keywords = {"salmon", "supply", "compensation", "rejected", "failure", "credit", "note"}
+  hits = [w for w in r if w in keywords]
+  print(f"KB-022 关键词命中: {hits}")
+  assert hits, "至少应命中 salmon 或 supply"
+
+  print("\n✅ query_expand.py 验证通过")
+  PYEOF
+
+  预期输出：第一次调用 ~1.0-1.5s 返回 salmon/supply/compensation 等；第二次亚毫秒级（缓存）。
+
+步骤 4：直接调检索确认 R04
+  python3 - << 'PYEOF'
+  import sys; sys.path.insert(0,'.')
+  from kbqa.config import load_settings
+  from kbqa.index import load_index
+  from kbqa.retriever import Retriever
+  from datetime import date
+  s = load_settings()
+  idx = load_index(s.kb_dir, s.index_path, rebuild=False)
+  r = Retriever(idx, date(2026, 9, 1))
+  q = "三文鱼那次断供供应商赔了多少钱"
+  print("weights:", r._weights(q))
+  res = r.search(q, top_k=5)
+  print("top5:", [(h.doc_id, round(h.score,2)) for h in res.hits])
+  print("KB-022 in top5:", "KB-022" in [h.doc_id for h in res.hits])
+  PYEOF
+
+  预期：KB-022 进入 top-5。
+
+步骤 5：不需要 rebuild — 直接跑公开评测
+  python -m uvicorn kbqa.server:app --host 127.0.0.1 --port 8000
+  python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/public_questions.jsonl
+
+  预期：总分 22/22（+1 题，R04 通过）；health 指标不变；原 21 题不回退。
+
+  若出现回退：先把 TRANSLATE_WEIGHT 从 0.6 降到 0.3 再评。
+
+步骤 6：完整 pytest
+  python -m pytest tests/ -v                    # 预期 17 passed
+  python3 -m pytest eval/tests/ -v              # 预期 106 passed, 36 subtests passed
+
+
+验收关注点：
+  - health 指标完全不变（证明没动索引）；
+  - retrieval 从 14/15 → 15/15，重点看 R04；
+  - 原已通过的 21 题（尤其 7 道 ASCII 锚点题）不应回退；
+  - 翻译权重 0.6 低于中文原词 1.0；
+  - 同一查询第二次调用走缓存（亚毫秒级）。
 
 
 ================================================================================
@@ -300,6 +309,8 @@ P3：回归防护
 ================================================================================
 一句话结论
 ================================================================================
-本次只动两个文件：给 requirements.txt 加一行 jieba，给 tokenizer.py 换版本
-号并把 tokenize() 改为"CJK 走 jieba、ASCII 整词保留"（单正则 _SEGMENT_RE 实现）。
-其余 P1/P2/P3 一律待P0实现后再根据情况进行。
+P0 改 requirements.txt 加 jieba、改 tokenizer.py 换版本号 + CJK 走 jieba/ASCII
+整词保留；P2/P4-A 新增 query_expand.py（httpx 直连 MyMemory + LRU 缓存
++ 真 timeout，零新依赖）、改 retriever.py 的 _weights()，把中文查询翻译成
+英文后一次检索合并打分（权重 0.6，低于中文原词 1.0），零 rebuild、不动 chunk/
+索引/知识库。翻译失败返回空，检索正常走中文原词。P1/P3 仍待P0实现后再看。
