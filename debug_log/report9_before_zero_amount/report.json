@@ -1,0 +1,178 @@
+{
+  "generated_at": "2026-12-11 01:26:53",
+  "base_url": "http://127.0.0.1:8014",
+  "questions_file": "/home/rosnoetic/moneki_test/version 1/第二轮修复代码方案/fixtures/questions_zero.jsonl",
+  "kb_dir": "/home/rosnoetic/moneki_test/version 1/knowledge_base",
+  "kb_docs_loaded": 35,
+  "timeout": 180.0,
+  "only": null,
+  "total": {
+    "points": 3.0,
+    "earned": 3.0,
+    "ratio": 1.0,
+    "questions": 3,
+    "passed": 3
+  },
+  "per_category": {
+    "metrics": {
+      "points": 2.0,
+      "earned": 2.0,
+      "questions": 2,
+      "passed": 2,
+      "ratio": 1.0
+    },
+    "health": {
+      "points": 1.0,
+      "earned": 1.0,
+      "questions": 1,
+      "passed": 1,
+      "ratio": 1.0
+    }
+  },
+  "latency_seconds": {
+    "median": 0.003,
+    "max": 0.004,
+    "total": 0.009
+  },
+  "health": {
+    "status": "ok",
+    "llm_mode": "mock",
+    "kb_docs": 35,
+    "kb_chunks": 186,
+    "valid_sales_rows": 2,
+    "today": "2026-09-01",
+    "data_period": {
+      "start": "2026-07-02",
+      "end": "2026-07-03"
+    },
+    "cleaning_report": {
+      "raw_rows": 5,
+      "removed": {
+        "1_unparseable_date": 0,
+        "2_empty_amount": 0,
+        "3_qty_le_zero": 0,
+        "4_store_not_in_stores": 0,
+        "5_product_not_in_products": 0,
+        "6_duplicate_row": 0,
+        "7_zero_amount": 3,
+        "note_unparseable_amount": 0
+      },
+      "kept_rows": 2,
+      "kept_sales_rows": 1,
+      "kept_refund_rows": 1
+    },
+    "index_key": "b2a54dd17a20",
+    "kb_warnings": [
+      "跳过没有 KB 编号的文件：README.md"
+    ]
+  },
+  "health_error": null,
+  "metrics_baselines": {},
+  "metrics_baseline_errors": {},
+  "kb_errors": [],
+  "questions": [
+    {
+      "id": "N2-ZERO",
+      "category": "health",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.002,
+      "turns": [
+        {
+          "question": "GET /api/health",
+          "passed": true,
+          "latency_seconds": 0.002,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "{\"status\": \"ok\", \"llm_mode\": \"mock\", \"kb_docs\": 35, \"kb_chunks\": 186, \"valid_sales_rows\": 2, \"today\": \"2026-09-01\", \"data_period\": {\"start\": \"2026-07-02\", \"end\": \"2026-07-03\"}, \"cleaning_report\": {\"raw_rows\": 5, \"removed\": {\"1_unparseable_date\": 0, \"2_empty_amount\": 0, \"3_qty_le_zero\": 0, \"4_store_not_in_stores\": 0, \"5_product_not_in_products\": 0, \"6_duplicate_row\": 0, \"7_zero_amount\": 3, \"note_un…",
+          "checks": [
+            {
+              "name": "request",
+              "passed": true
+            },
+            {
+              "name": "expect.valid_sales_rows",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "M2-ZERO-SUM",
+      "category": "metrics",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.003,
+      "turns": [
+        {
+          "question": "GET /api/metrics/summary",
+          "passed": true,
+          "latency_seconds": 0.003,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "{\"start\": \"2026-07-01\", \"end\": \"2026-07-01\", \"store_id\": null, \"product_id\": null, \"net_revenue\": 0.0, \"refund_amount\": 0.0, \"orders\": 0, \"aov\": null, \"qty\": 0}",
+          "checks": [
+            {
+              "name": "request",
+              "passed": true
+            },
+            {
+              "name": "expect.aov",
+              "passed": true
+            },
+            {
+              "name": "expect.net_revenue",
+              "passed": true
+            },
+            {
+              "name": "expect.orders",
+              "passed": true
+            },
+            {
+              "name": "expect.qty",
+              "passed": true
+            },
+            {
+              "name": "expect.refund_amount",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "M2-ZERO-DAY",
+      "category": "metrics",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.004,
+      "turns": [
+        {
+          "question": "GET /api/metrics/daily",
+          "passed": true,
+          "latency_seconds": 0.004,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "{\"days\": [{\"date\": \"2026-07-01\", \"net_revenue\": 0.0, \"orders\": 0, \"aov\": null}, {\"date\": \"2026-07-02\", \"net_revenue\": 38.0, \"orders\": 1, \"aov\": 38.0}, {\"date\": \"2026-07-03\", \"net_revenue\": -38.0, \"orders\": 0, \"aov\": null}]}",
+          "checks": [
+            {
+              "name": "request",
+              "passed": true
+            },
+            {
+              "name": "expect_days",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

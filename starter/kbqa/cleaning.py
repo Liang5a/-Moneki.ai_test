@@ -26,6 +26,7 @@ REMOVAL_REASONS = (
     "4_store_not_in_stores",
     "5_product_not_in_products",
     "6_duplicate_row",
+    "7_zero_amount",
 )
 
 
@@ -109,7 +110,7 @@ def clean_rows(
     store_ids: set[str],
     product_ids: set[str],
 ) -> tuple[list[tuple], CleaningReport]:
-    """KB-001 §3：按顺序剔除，最后按七个规范化字段去重。"""
+    """KB-001 §3/§4：按顺序剔除，最后按七个规范化字段去重；amount==0 不计销售/退款行。"""
     report = CleaningReport()
     seen: set[tuple] = set()
     kept: list[tuple] = []
@@ -136,6 +137,11 @@ def clean_rows(
         product_id = normalise_id(row["product_id"])
         if product_id not in product_ids:
             report.removed["5_product_not_in_products"] += 1
+            continue
+        # KB-001 §4：销售行 amount>0、退款行 amount<0；amount==0 两者都不是。
+        # parse_amount 的 "0"/"0.00"/"¥0.00" -> (0, "ok") 是合法解析结果，不能记进 2_empty_amount。
+        if cents == 0:
+            report.removed["7_zero_amount"] += 1
             continue
         order_id = (row["order_id"] or "").strip()
         payment = (row["payment"] or "").strip()

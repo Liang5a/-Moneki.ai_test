@@ -272,13 +272,9 @@ cp /tmp/index_real_backup.json starter/.cache/index.json
 ## AI 用法
 
 **用到的工具/手段**：
-- 文件读取：`第二轮修复分析1(融合后).txt`（L54-62、C/D/E 节、4.1-4.4）、反馈原文、`run_eval.py`、`loader.py`、`cleaning.py`、`retriever.py`、`timeparse.py`、`config.py`、`service.py`、`server.py`、KB-010/012/013、DEBUG_LOG1-7 格式。
-- 终端命令：Python `sqlite3` 构造 fixture 库（环境无 `sqlite3` CLI）、`kbqa.rebuild`、uvicorn 启停、`run_eval_1.py`、md5sum 校验缓存恢复。
-- 探针脚本：用 `parse_time` + `Retriever.search(as_of=...)` 预演修复后的 top5；用临时副本修正 YAML 预演 doc_id 修复；用删行后的临时库预演零金额修复。**探针只读/只写临时文件，不改业务代码。**
+CodeBuddy、Qoder CN
 
-**与 AI 的协同过程**：
-1. 先按分析文件 L54-62 确定"不改 eval/data/knowledge_base、另建 fixture 题库"的路线，再核对 `run_eval.py` 的 `--questions/--kb/--out` 参数确实支持任意路径；
-2. 逐个核对 `loader.py` 的 doc_id 取值与去重逻辑、`cleaning.py` 的剔除顺序、`retriever._eligible` 的生效区间语义，确保 fixture 的"修复前红/修复后绿"成立后再写题库，避免题库本身写错；
-3. 发现反馈例子"前 5 条里应有"应配 `results_count=5 + gold_all`（不写死名次），因为 7 月题 KB-061 与 KB-013 分数只差约 0.01，写死名次会误伤实现；
-4. C2-V-JUN 最初只断言 cite_all/numbers_all 时修复前是绿的；按分析 D.4 补上 `cite_none: KB-023` 与 `text_none: "KB-023 为准"` 后，修复前如实变红——注意 `text_none` 不能写"以 KB-023 为准"，因为原文中间夹了"生效日期更新的"，归一化后不连续，需要一个真正会命中的子串；
-5. 跑完三组评测后恢复 `starter/.cache/index.json` 并用 `content_key` 复核，确认真实知识库的索引缓存没有被 fixture 覆盖。
+**关键点**：
+1. 得到目前三个情形问题的具体分析和解决方案，提出“金额为 0 的明细被当成有效销售”，因此需要在cleaning.py中加入“amount=0”的去掉重新机制，并且创建“第二轮修复代码方案/fixtures/zero_amount/pos.db”便于后续进行代码bug分析；帮助AI制定方向，创建名字与YAML开头的doc_id不同的文件，便于后续分析并修改代码；要关注问题中的时间和“knowledge_base”的文档时间匹配度。
+2.结合多个AI工具进行分析，并进行代码修改方案的制定，检查代码修改方案的正确性。
+
