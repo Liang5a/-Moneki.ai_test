@@ -216,7 +216,7 @@ B 的验收：
 C. 过去时点的问题没有返回当时有效的版本
 =====================================================================
 
-C-1（必做，主修复）：starter/kbqa/service.py，imports 与 retrieve()。
+（已经采纳）（必做，主修复）：starter/kbqa/service.py，imports 与 retrieve()。
 
 位置 1：imports，约 L9-L23。
 

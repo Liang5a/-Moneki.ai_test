@@ -11,13 +11,14 @@ from .schemas import Answer
 from .cleaning import build_clean_db
 from .docfacts import DocFacts
 from .config import Settings, load_settings
-from .entities import Catalog
+from .entities import Catalog, wants_historical
 from .index import load_index
 from .live import LiveEngine
 from .llm import LLMClient, LLMError
 from .planner import Planner
 from .retriever import Retriever
 from .sessions import SessionStore
+from .timeparse import parse_time
 from .toolspec import TOOL_NAMES, TOOLS
 from .tools import DataTools
 from .trace import Trace, TraceStore
@@ -87,9 +88,26 @@ class Service:
         """契约 §4：片段够就恰好给 top_k 条，不够才少给。
 
         `top_k` 大于索引里的片段总数时按总数封顶——这正是契约允许少给的那种情况。
+
+        /api/retrieve 没有规划器，问句里的时间在这里解析：
+        有明确过去日期 -> 按 as_of 选当时有效的版本（dated 优先）；
+        只有“以前/旧版”且无日期 -> historical=True，放开废止过滤。
         """
         wanted = max(1, min(int(top_k or 5), len(self.index.chunks) or 1))
-        result = self.retriever.search(query or "", top_k=wanted)
+        text = query or ""
+        spec = parse_time(text, self.settings.today)
+        dated = (
+            bool(spec.windows)
+            and spec.as_of is not None
+            and spec.as_of < self.settings.today
+        )
+        historical = wants_historical(text) and not dated
+        result = self.retriever.search(
+            text,
+            top_k=wanted,
+            as_of=spec.as_of or self.settings.today,
+            historical=historical,  # 必须显式传，不能让 None 走 wants_historical 兜底
+        )
         return {"results": [hit.as_result() for hit in result.hits]}
 
     # -- 工具执行（live 模式下由模型驱动） ---------------------------------------
