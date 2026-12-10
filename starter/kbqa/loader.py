@@ -237,9 +237,18 @@ def load_document(path: Path) -> Optional[Document]:
         meta = {"title": html_title.split("-")[0].strip() or html_title}
 
     match = _DOC_ID.match(path.name)
-    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
+    # 契约：doc_id 是知识库文件名开头的编号，与文件格式无关。
+    # YAML 头只在文件名没有编号时兜底；两者冲突时以文件名为准并留告警。
+    file_id = match.group(1) if match else ""
+    header_id = str(meta.get("doc_id") or "").strip()
+    doc_id = file_id or header_id
     if not doc_id:
         return None
+    if file_id and header_id and file_id != header_id:
+        warnings.append(
+            "文件名编号 %s 与 YAML doc_id %s 不一致，以文件名为准"
+            % (file_id, header_id)
+        )
 
     declared = meta.get("stores")
     stores = declared or _sorted_unique(_STORE_CODE.findall(text))

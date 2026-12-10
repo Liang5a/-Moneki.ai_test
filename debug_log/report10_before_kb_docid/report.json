@@ -1,0 +1,138 @@
+{
+  "generated_at": "2026-12-11 01:49:00",
+  "base_url": "http://127.0.0.1:8016",
+  "questions_file": "/home/rosnoetic/moneki_test/version 1/第二轮修复代码方案/fixtures/questions_docid.jsonl",
+  "kb_dir": "/home/rosnoetic/moneki_test/version 1/第二轮修复代码方案/fixtures/kb_docid",
+  "kb_docs_loaded": 37,
+  "timeout": 180.0,
+  "only": null,
+  "total": {
+    "points": 2.0,
+    "earned": 2.0,
+    "ratio": 1.0,
+    "questions": 2,
+    "passed": 2
+  },
+  "per_category": {
+    "retrieval": {
+      "points": 1.0,
+      "earned": 1.0,
+      "questions": 1,
+      "passed": 1,
+      "ratio": 1.0
+    },
+    "health": {
+      "points": 1.0,
+      "earned": 1.0,
+      "questions": 1,
+      "passed": 1,
+      "ratio": 1.0
+    }
+  },
+  "latency_seconds": {
+    "median": 0.007,
+    "max": 0.009,
+    "total": 0.015
+  },
+  "health": {
+    "status": "ok",
+    "llm_mode": "mock",
+    "kb_docs": 37,
+    "kb_chunks": 190,
+    "valid_sales_rows": 18168,
+    "today": "2026-09-01",
+    "data_period": {
+      "start": "2026-05-01",
+      "end": "2026-08-31"
+    },
+    "cleaning_report": {
+      "raw_rows": 18506,
+      "removed": {
+        "1_unparseable_date": 8,
+        "2_empty_amount": 150,
+        "3_qty_le_zero": 30,
+        "4_store_not_in_stores": 10,
+        "5_product_not_in_products": 40,
+        "6_duplicate_row": 100,
+        "7_zero_amount": 0,
+        "note_unparseable_amount": 0
+      },
+      "kept_rows": 18168,
+      "kept_sales_rows": 18086,
+      "kept_refund_rows": 82
+    },
+    "index_key": "df9f807af105",
+    "kb_warnings": [
+      "跳过没有 KB 编号的文件：README.md",
+      "文件名编号 KB-074 与 YAML doc_id KB-047 不一致，以文件名为准"
+    ]
+  },
+  "health_error": null,
+  "metrics_baselines": {},
+  "metrics_baseline_errors": {},
+  "kb_errors": [],
+  "questions": [
+    {
+      "id": "R2-DOCID",
+      "category": "retrieval",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.009,
+      "turns": [
+        {
+          "question": "HU-8842 冷库故障赔偿",
+          "passed": true,
+          "latency_seconds": 0.009,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "[\"KB-074\", \"KB-074\", \"KB-022\", \"KB-027\", \"KB-029\"]",
+          "checks": [
+            {
+              "name": "results_shape",
+              "passed": true
+            },
+            {
+              "name": "results_count",
+              "passed": true
+            },
+            {
+              "name": "gold_all",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "N2-KBDOCS",
+      "category": "health",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.006,
+      "turns": [
+        {
+          "question": "GET /api/health",
+          "passed": true,
+          "latency_seconds": 0.006,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "{\"status\": \"ok\", \"llm_mode\": \"mock\", \"kb_docs\": 37, \"kb_chunks\": 190, \"valid_sales_rows\": 18168, \"today\": \"2026-09-01\", \"data_period\": {\"start\": \"2026-05-01\", \"end\": \"2026-08-31\"}, \"cleaning_report\": {\"raw_rows\": 18506, \"removed\": {\"1_unparseable_date\": 8, \"2_empty_amount\": 150, \"3_qty_le_zero\": 30, \"4_store_not_in_stores\": 10, \"5_product_not_in_products\": 40, \"6_duplicate_row\": 100, \"7_zero_amoun…",
+          "checks": [
+            {
+              "name": "request",
+              "passed": true
+            },
+            {
+              "name": "expect.kb_docs",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
