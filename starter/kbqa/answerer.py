@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from datetime import date
 from typing import Optional
@@ -79,6 +80,9 @@ class Answerer(HybridAnswers):
         best_score = candidates[0]["raw"] if candidates else 0.0
         query_terms = set(content_tokens(plan.search_query))
         best = candidates[0]["score"] if candidates else 0.0
+        # 只有“明确过去时点”才把 as_of 传给版本标注：问“旧版/以前”且没有日期时
+        # as_of 就是今天，传进去会把已废止版本误写成“当时有效”。
+        dated_as_of = plan.as_of if plan.as_of and plan.as_of < self.today else None
         for candidate in candidates:
             # 一篇文档引一句就够；第二条引用要来自另一篇、而且确实补充了新信息。
             if any(candidate["doc_id"] == cited["doc_id"] for cited in citations):
@@ -101,7 +105,7 @@ class Answerer(HybridAnswers):
                 % (
                     candidate["doc_id"],
                     candidate["meta"].get("title", ""),
-                    self.facts.version_note(candidate["meta"]),
+                    self.facts.version_note(candidate["meta"], dated_as_of),
                     self.facts.render(candidate["doc_id"], unit.text),
                 )
             )
@@ -117,13 +121,20 @@ class Answerer(HybridAnswers):
                     % (successor, self.retriever.index.docs_meta.get(successor, {}).get("title", ""))
                 )
         want = expected_value_kind(plan.standalone)
-        if len(citations) > 1 and want and all(carries(want, c["quote"]) for c in citations):
-            dates = [
-                self.retriever.index.docs_meta.get(cited["doc_id"], {}).get("effective_from") or ""
-                for cited in citations
-            ]
-            if dates[0] and dates[1] and dates[0] > dates[1]:
-                lines.append("两份文档口径不一致时，以生效日期更新的 %s 为准。" % citations[0]["doc_id"])
+        # value 是“说不清是钱还是件数”的兜底，不能拿它当“两版口径冲突”的依据；
+        # 只有两份文档确实在同一条 superseded_by 版本链上，才说“以更新为准”。
+        if len(citations) > 1 and want and want != "value" \
+                and all(carries(want, c["quote"]) for c in citations):
+            first_id, second_id = citations[0]["doc_id"], citations[1]["doc_id"]
+            first_meta = self.retriever.index.docs_meta.get(first_id, {})
+            second_meta = self.retriever.index.docs_meta.get(second_id, {})
+            related = (
+                first_meta.get("superseded_by") == second_id
+                or second_meta.get("superseded_by") == first_id
+            )
+            dates = [first_meta.get("effective_from") or "", second_meta.get("effective_from") or ""]
+            if related and dates[0] and dates[1] and dates[0] > dates[1]:
+                lines.append("两份文档口径不一致时，以生效日期更新的 %s 为准。" % first_id)
         return "\n".join(lines), citations, best_score
 
     def _candidates(self, plan: Plan, result: SearchResult, require_value: bool) -> list[dict]:
@@ -143,6 +154,14 @@ class Answerer(HybridAnswers):
                 # 问的就是旧版：被取代的那一版才是答案，现行版让位。
                 estimate_penalty *= 1.5 if meta.get("superseded_by") else 0.6
             for score, unit in ranked:
+                # 问“多少”但焦点只是 value 兜底时，日期里的数字不能冒充业务数值，
+                # 否则活动通知会挤掉真正的政策文档。
+                if (
+                    require_value
+                    and self._wants_business_number(plan)
+                    and not self._has_business_number(plan.standalone, unit.text)
+                ):
+                    continue
                 candidates.append(
                     {
                         "score": score * (max(hit.score, 0.0) / top_score) ** 0.5 * estimate_penalty,
@@ -155,6 +174,26 @@ class Answerer(HybridAnswers):
                     }
                 )
         return candidates
+
+    @staticmethod
+    def _wants_business_number(plan: Plan) -> bool:
+        try:
+            return expected_value_kind(plan.standalone) == "value"
+        except Exception:
+            return False
+
+    @staticmethod
+    def _business_numbers(text: str) -> set[str]:
+        # 先去掉日期/年份，再取数：业务数值保留，日期里的数字排除。
+        cleaned = re.sub(r"20\d{2}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}\s*[日号]?", " ", text)
+        cleaned = re.sub(r"20\d{2}\s*年", " ", cleaned)
+        cleaned = re.sub(r"\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?", " ", cleaned)
+        return {m.group(0) for m in re.finditer(r"\d+(?:\.\d+)?", cleaned)}
+
+    @classmethod
+    def _has_business_number(cls, question: str, sentence: str) -> bool:
+        wanted = cls._business_numbers(question)
+        return bool(wanted & set(re.findall(r"\d+(?:\.\d+)?", sentence)))
 
     def answerable_hits(self, plan: Plan, result: SearchResult, limit: int = 5) -> list:
         """能拿来作答的命中。

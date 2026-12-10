@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Optional
 
 from .entities import focus_kinds
@@ -273,15 +274,23 @@ class DocFacts:
             return self.render_row(self.table_header_for(doc_id, sentence), sentence)
         return sentence.strip()
 
-    def version_note(self, meta: dict) -> str:
+    def version_note(self, meta: dict, as_of: Optional[date] = None) -> str:
         status = meta.get("status") or ""
         parts = []
-        if meta.get("effective_from"):
-            parts.append("%s 起生效" % meta["effective_from"])
+        effective_from = meta.get("effective_from") or ""
+        if effective_from:
+            parts.append("%s 起生效" % effective_from)
         if status and status != "现行":
-            parts.append(status)
-            if meta.get("superseded_by"):
-                parts.append("已由 %s 取代" % meta["superseded_by"])
+            if as_of is not None and effective_from and as_of.isoformat() >= effective_from:
+                # 问句所指的时点上这一版有效：只说“当时有效 + 现行版是谁”，
+                # 不再用今天的状态去误导。
+                parts.append("当时有效")
+                if meta.get("superseded_by"):
+                    parts.append("现行版为 %s" % meta["superseded_by"])
+            else:
+                parts.append(status)
+                if meta.get("superseded_by"):
+                    parts.append("已由 %s 取代" % meta["superseded_by"])
         return "（%s）" % "，".join(parts) if parts else ""
 
     def vocab_coverage(self, text: str) -> float:
