@@ -1,5 +1,7 @@
 # 第二轮反馈复现材料（fixtures）
 
+**将“第二轮修复代码方案/fixtures/run_eval_test.py”移动到“eval”目录中，该复现材料即可运行；或者显式传入“--questions/--kb/--out”**
+
 本目录是**新增**的测试材料，用来复现《第一轮测试反馈和第二轮要求》里列出的三类未过情形。
 `eval/`、`data/`、`knowledge_base/` 均未改动；评测逻辑仍复用 `eval/run_eval.py`，
 只是用 `eval/run_eval_1.py` 把默认题库/知识库/输出目录指到这里。
