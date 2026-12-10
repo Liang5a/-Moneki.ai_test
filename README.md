@@ -25,11 +25,11 @@ python3 eval/run_eval.py --base-url http://localhost:8000 --questions eval/publi
 
 4.目录说明：
 - `log/`：代码调试前的环境搭建和公开测评记录。
-- `debug_log/`：代码调试日志，按修复阶段记录 `DEBUG_LOG1.md` ～ `DEBUG_LOG7.md`，以及对应的 `report*.md`/'report*.json' / `index_log*.json` 快照，`index_log*.json`为starter/.cache中的备份文件。
-- `修复代码方案/`：修复过程中产生的方案文件。其中：
+- `debug_log/`：代码调试日志，按修复阶段记录 `DEBUG_LOG1.md` ～ `DEBUG_LOG7.md`为第一轮的调试记录，以及对应的 `report*.md`/'report*.json' / `index_log*.json` 快照，`index_log*.json`为starter/.cache中的备份文件；**`DEBUG_LOG8.md` ～ `DEBUG_LOG11.md`为第二轮的调试记录，以及对应的 `report*.md`**
+- `修复代码方案/`（第一轮）：修复过程中产生的方案文件。其中：
   - `修复代码方案/代码初期修复方案一（融合后）.txt`：初期修复主要方案。
   - `修复代码方案/代码进阶分析一(融合后).txt`、`修复代码方案/代码进阶修复方案一（融合后）.txt`、`修复代码方案/代码进阶修复方案一补充（P0）.txt`：进阶修复参考。
-  - `修复代码方案/修复过程中辅助方案和分析/`：其他辅助方案和分析。
+  - **`修复代码方案/修复过程中辅助方案和分析/`（第二轮）：其他辅助方案和分析。**
 - `第二轮修复代码方案/`：第二轮修复的方案文件。其中：
   - `第二轮修复代码方案/第二轮修复分析1(融合后).txt`：问题分析。
   - `第二轮修复代码方案/第二轮代码修复方案一(融合后).txt`：具体修复代码。
