@@ -1,0 +1,628 @@
+第二轮修复分析1（合并修订版）
+生成日期：2026-12-10
+修订说明：合并《第二轮修复分析2.txt》中的实测证据与方案修正；删除分析1里被实测推翻或算错的
+          预期值（零金额 fixture 的 orders/qty、退款日期、时间权重的实现位置、加分方案）。
+依据：第一轮测试反馈和第二轮要求.txt、README(第一轮测试前说明).md、README(第一轮调试后).md、
+      docs/API_CONTRACT.md、knowledge_base/README.md、KB-001/KB-010/KB-011/KB-012/KB-013、
+      starter/kbqa 现有源码，以及本轮 6 组本地实测。
+性质：仅分析与方案设计。本轮未修改 eval/、data/、knowledge_base/，也未修改 starter/ 下任何代码文件。
+      验证用临时脚本跑完即删，实验数据写在 /tmp；实测前后 starter/.cache/index.json 的
+      SHA-256 一致（未被改写）。
+
+=====================================================================
+零、先回答提出的 5 个前置问题（结论速览）
+=====================================================================
+
+【问题1】反馈里说的“契约”是不是 knowledge_base 里的文档？
+——不是。“契约”专指仓库根目录的 docs/API_CONTRACT.md。
+- README(第一轮测试前说明).md:26“只看四个接口，定义见 docs/API_CONTRACT.md”；:44 把它标成
+  “必须遵守的 API 契约”。API_CONTRACT.md:1 标题即“API 契约（必须遵守）”，:6 规定路径/字段名/
+  字段类型不能改，:13 规定 doc_id 取文件名开头编号，:28 定义 valid_sales_rows。
+- knowledge_base 里的是业务口径与制度：KB-001 是指标口径手册，knowledge_base/README.md 是目录说明
+  （它自己 :6 还声明“不是知识库文档”，当然更不是 API 契约）。
+- 三类反馈的依据要分别看：
+  · 零金额 → KB-001 第 4 节（业务定义） + 契约第 1 节（valid_sales_rows 字段）；
+  · doc_id → 契约 :13；
+  · 历史版本 → knowledge_base/README.md 第 2 节第 4 条（各版本生效日期）。
+结论：接口形状看 API_CONTRACT.md，业务算法看 KB-001，版本规则看 knowledge_base/README.md。
+详见第二节。
+
+【问题2】KB-001:48 规定 amount>0 才算销售行，目前 amount=0 被算成 valid sales，需要完善。
+——判断正确，且不止 health 一处受影响。主修点在 cleaning.py 的 clean_rows()，tools.py 只做防御。
+实测：当前 data/pos.db 的 18506 行里 **0 条零金额行**，所以修复不会改变 18168 这个公开基线；
+用 5 行合成数据能稳定复现“修复前 5 条、修复后 2 条”。详见第二节 A 与第一节实验 1/2。
+
+【问题3】当前 knowledge_base 没有 KB-074，是公司端换文档后的效果吗？修哪个文件？
+——是的。KB-074 只存在于评测方第三份知识库里；本地连 KB-047 也没有（Glob 无结果）。
+根因在 starter/kbqa/loader.py:239-240：YAML 头的 doc_id 优先级高于文件名，正好与契约 :13 相反。
+实测：文件名 KB-074、头写 doc_id: KB-047 时，load_document() 确实返回 KB-047。
+下游 index.py / retriever.py 依赖 Document.doc_id，源头修正后自动正确，无需改它们。详见第二节 B。
+
+【问题4】历史时点问题要关注问句时间与 tokenizer.py / index.py 处理后 chunk 的匹配度，提高时间权重。
+——方向只对了一半。“时间必须参与检索”是对的，但**不是提高 tokenizer/index 的词权重**：
+- YAML 头在进索引前就被剥掉（loader.py:140-157 parse_front_matter 返回 text[match.end():]），
+  effective_from 根本不在 chunk 文本里；KB-012 的 chunk 里一个“2026”都没有。
+- 实测含“2026”的片段有 80/186，覆盖 23/35 篇文档（含 KB-001/010/011/013/023/025/050），
+  KB-012 反而不在其中；“5”“月”更常见。给这些 token 加权只会同时抬高一堆无关文档。
+- 真正的闸门在打分之前：/api/retrieve 没接 parse_time()，as_of 缺省为 today=2026-09-01，
+  KB-012 的 ends=2026-06-15 <= today，被 _eligible() 直接排除，压根没进候选集。
+- 实测：带 as_of 时三个例子全部进 top-5；不带 as_of 时 5 月、6 月两题失败。
+结论：把时间语义接进 /api/retrieve，按版本生效区间选版；“时间权重”落在“区间覆盖 as_of”的
+元数据匹配上，不是 BM25 词权重。详见第一节实验 4/5 与第二节 C。
+
+【问题5】要在 knowledge_base 新增文档、在 eval/public_questions.jsonl 新增问题？
+——最后一句是硬性禁改，不能做；正确做法是全放进新建 fixture 目录。
+README 第一轮说明 :121 与反馈“其余要求与第一轮相同”都禁止改 eval/、data/、knowledge_base/。
+- 另建同格式题库，例如 fixtures/questions_version_1.jsonl，用
+  python3 eval/run_eval.py --questions <题库> [--kb <fixture KB>] --out <报告目录> 跑；
+  已核实 run_eval.py 确实提供 --questions（任意路径）、--kb（默认指向真实 knowledge_base）、
+  --out（报告输出目录）三个参数。
+- 文档/数据放 fixtures/，用 DATA_DIR / KB_DIR / VAR_DIR 切换（config.py:66-68）。
+- index_path 固定为 starter/.cache/index.json（config.py:49-51），切换前备份、跑完恢复。
+详见第四节。
+
+【连带发现】分析2 在实测中还发现两处会影响隐藏题的问题：
+- D. 6 月储值问题不只是误追加“以 KB-023 为准”：KB-023（618 活动方案）被当成第一引用，
+  KB-010 反而被标成“已废止”。根因是 value 焦点只要求任意数字，KB-023 的日期数字也能过；
+  只修追加句不够，还要过滤候选句并按 as_of 标版本。详见第三节 D。
+- E. Service.rebuild(only_if_missing=True) 会复用旧 var/clean.db；改完 cleaning.py 若只重启不
+  rebuild，修复看起来不会生效。把它当流程注意事项的前提是评测前确实执行 make rebuild；
+  不能保证时，应给 clean.db 加清洗版本或源库签名校验。详见第三节 E。
+
+=====================================================================
+一、本轮实测证据（6 组）
+=====================================================================
+
+1.0 环境：starter/.venv（Python 3.12）；today=2026-09-01；jieba 正常加载；当前 knowledge_base 35 篇、
+索引缓存可用。验证方式：直接调 kbqa 包内 clean_rows / load_document / Retriever / Service，
+不启 HTTP 也能复现；/api/retrieve 的现状等价于 retriever.search(query, top_k)（as_of 缺省为 today）。
+
+1.1 实验1：真实数据体检
+  原始 sales 行数 = 18506
+  amount 解析为 0 的行数 = 0
+  qty<=0 的行数 = 30
+  amount<0（退款）行数 = 82，其中 qty<=0 的 = 0
+结论：真实数据没有零金额行 → 修复不改 18168 基线；退款行 qty 全为正 → 不要用 qty<=0 识别退款；
+30 条 qty<=0 已被 §3.3 正常剔除，与本轮无关。
+
+1.2 实验2：合成 5 行直接调 clean_rows
+  ORD1 2026-07-01 qty=2 amount="0"      现金
+  ORD2 2026-07-01 qty=1 amount="¥0.00"  现金
+  ORD3 2026-07-01 qty=3 amount="0.00"   微信
+  ORD4 2026-07-02 qty=1 amount="38.00"  微信
+  ORD5 2026-07-03 qty=1 amount="-38.00" 微信
+  实测：kept_rows=5，kept_sales_rows=4，kept_refund_rows=1，removed 全 0；
+        ORD1/2/3 的 is_refund=0（被当成销售行），ORD4 is_refund=0，ORD5 is_refund=1。
+结论：三种“0”写法都解析成 cents=0/status=ok，随后被标成销售行。问题坐实。
+
+1.3 实验3：文件名 KB-074、YAML 头 doc_id: KB-047
+  load_document() 返回 doc_id = KB-047（期望修复后 KB-074）。优先级错误可稳定复现。
+
+1.4 实验4：真实知识库、带/不带 as_of 的检索对比（不带 as_of = 当前 /api/retrieve 行为）
+  问“2026年5月的时候外卖订单的退款期限是多久”（gold=KB-012）
+    带 as_of=2026-05-31：KB-012 14.24, KB-001 11.26, KB-010 8.43, KB-061 7.72, KB-060 6.96
+    不带 as_of：          KB-013 12.89, KB-060 11.60, KB-001 11.26, KB-025 9.28, KB-011 8.43
+    gold 进 top5：带=是，不带=否
+  问“2026年6月的时候充500送多少”（gold=KB-010）
+    带 as_of=2026-06-30：KB-050 8.77, KB-010 6.80, KB-023 6.72, KB-024 6.16, KB-001 4.74
+    不带 as_of：          KB-050 8.77, KB-011 7.04, KB-027 6.97, KB-060 6.77, KB-023 6.72
+    gold 进 top5：带=是，不带=否
+  问“今年7月的时候外卖订单多久内可以退款”（gold=KB-013）
+    带/不带 as_of 都是 KB-013 13.89 居首（因为当前 KB-013 还是现行版）。
+结论：前两题不是“分数不够高”，而是 gold 在打分前就被时间过滤排除；第三题只有在 KB-013 被新版
+取代后才会失败（见实验5）。只做 eligibility（带 as_of）已能让三个例子进 top5；再加 window/year
+会改变名次，但仍在 top5，不需要新增加分常量。
+
+1.5 实验5：模拟“KB-013 已废止 + 新版 KB-090 自 2026-08-01 生效”
+  构造：复制 knowledge_base 到临时目录；KB-013 改 status=已废止、superseded_by=KB-090；
+        新增 KB-090（48 小时规则）。
+  检索（“今年7月的时候外卖订单多久内可以退款”）：
+    as_of=2026-07-31：KB-061 13.62, KB-013 13.53, KB-001 10.28, ...
+    as_of=2026-08-31 / 2026-09-01：KB-090 14.39, KB-061 13.62, KB-001 10.28, ...
+  chat 链路：7 月 → 引用 KB-013、答 24 小时；8 月 → 引用 KB-090、答 48 小时；
+             “外卖订单多久内可以退款” → 引用 KB-090、答 48 小时。
+结论：版本链 + as_of 机制本身是通的，chat 路径已在传 as_of，缺口只在 /api/retrieve。
+教训：第一次模拟时把新版命名 KB-014，而真实 KB-014 是“员工餐与员工折扣制度”，
+superseded_by 指错对象导致 KB-013 的 _effective_to 被算成 2025-07-01，7 月查询反而排除 KB-013。
+fixture 的新编号必须避开真实知识库已用编号。
+
+1.6 实验6：真实知识库下 chat 链路时点表现
+  2026年5月…… → 引用 KB-012
+  2026年6月…… → 引用 KB-023、KB-010，并追加“两份文档口径不一致时，以生效日期更新的 KB-023 为准。”
+  今年7月……   → 引用 KB-013
+结论：检索能召回 KB-010，但 _doc_block 把 KB-023 排成第一引用，回答第一段成了 618 活动；“以更新为准”
+又误追加。不是“选版基本正确”，而是候选句过滤与追加条件都错了（KB-023 只是日期带数字，不是储值政策新版）。
+见第三节 D。
+
+1.7 由实验得到的硬结论
+  (1) 零金额 = 清洗层漏了值域规则，不是 SQL 聚合写错；
+  (2) doc_id = 元数据优先级错误，不是 index/retriever 的问题；
+  (3) 历史版本 = 检索入口没有时间语义，不是分词器或 BM25 权重的问题；
+  (4) 三类问题都能用 fixture 复现，不需要改受保护目录；
+  (5) 每次改完必须 make rebuild；只重启会复用旧 clean.db，index 则按 content_key 判断。
+
+=====================================================================
+二、三类问题逐项分析
+=====================================================================
+
+---------------------------------------------------------------------
+A. 金额为 0 的明细被当成有效销售
+---------------------------------------------------------------------
+
+A.1 现象与依据
+KB-001 第 4 节（:47-53）：退款行 = 清洗后 amount<0；销售行 = 清洗后 amount>0；
+有效订单数 = 销售行中不同 order_id 的个数；销量 = 销售 qty 之和 − 退款 qty 之和。
+amount==0 既不是销售行也不是退款行。契约 :28：valid_sales_rows = 清洗后保留的销售行 + 退款行。
+因此零金额行不应进入 sales_clean，也不应进入任何指标。
+
+A.2 当前代码链路（证据）
+- cleaning.py:55-67 parse_amount()："0"/"0.00"/"¥0.00" 去符号后都返回 (0,"ok")；解析本身没错，
+  0 是合法结果，不能和“空金额/坏金额”混为一谈。
+- cleaning.py:122-127 只剔除 status != "ok"；cents==0 直接通过。
+- cleaning.py:147 kept.append(key + (1 if cents < 0 else 0,))：0 被标成 is_refund=0（销售行），
+  这是最根本的错位。
+- tools.py:72-73 valid_sales_rows() = COUNT(*) FROM sales_clean，把零金额行算进去。
+- tools.py:87-113 query_metrics()：orders 用 is_refund=0 数不同 order_id，qty 用 is_refund=0 取正、
+  is_refund=1 取负；零金额行的 order_id 和 qty 都被计入。net_cents 因 amount_cents=0 不变，
+  所以反馈只提订单数、销量，没提营业额——与推理一致。
+- tools.py:115-144 daily_metrics()：某天只有零金额行时 orders>0、net_cents=0，
+  aov = 0/orders = 0.0；契约第 3 节要求“没有营业额的日期 aov 为 null”。
+- 次要影响面：payment_mix()、top_products()、by_store()、by_store_category()、first_sale_date()、
+  unit_price_check() 都沿用 is_refund=0 当销售行的写法；清洗层修好后一起受益，不需要逐个改 SQL。
+
+A.3 根因
+清洗只实现了 KB-001 第 3 节的 6 条剔除，没落实第 4 节对“销售行/退款行”的值域定义：
+amount=0 被隐式归入销售行。契约又要求 valid_sales_rows 只数销售行 + 退款行，
+所以 health、summary、daily 三处同时错。这是口径定义没落到清洗判定上，不是 SQL 单点笔误。
+
+A.4 复现用例构造（不碰受保护目录）
+在 fixtures/zero_amount/ 造最小 pos.db（复制真实 schema）：stores: S01；products: P01；
+  ORD1 2026-07-01 S01 P01 qty=2 amount="0"       payment=现金
+  ORD2 2026-07-01 S01 P01 qty=1 amount="¥0.00"   payment=现金
+  ORD3 2026-07-01 S01 P01 qty=3 amount="0.00"    payment=微信
+  ORD4 2026-07-02 S01 P01 qty=1 amount="38.00"   payment=微信
+  ORD5 2026-07-03 S01 P01 qty=1 amount="-38.00"  payment=微信
+注意两点：
+  · cleaning.py:129 要求 qty>0；退款是 amount<0、qty 沿用原单（实验1：真实退款行 qty 全为正），
+    不要把退款行的 qty 写成负数。
+  · 退款放 07-03 而不是 07-02，是为了让 07-02 成为纯销售日、07-03 成为纯退款日，断言更清楚；
+    若退款与销售同日，aov 会是 0.0 而不是 null，反而验不出“客单价应为空”的缺陷。
+环境变量：DATA_DIR=fixtures/zero_amount、VAR_DIR=fixtures/zero_amount/var、KB_DIR=<原知识库>，
+然后 python -m kbqa.rebuild。
+修复前（红，已实测）：kept_rows=5；health.valid_sales_rows=5；07-01 的 orders=3、qty=6、aov=0.0。
+修复后（绿）：valid_sales_rows=2（ORD4+ORD5）；07-01 orders=0、qty=0、aov=null；
+07-02 net=38/orders=1/aov=38；07-03 net=-38/orders=0/aov=null。
+
+A.5 修复方案（建议）
+主修：cleaning.py 的 clean_rows()，在 store/product 外键校验之后、去重之前加：
+    if cents == 0:
+        report.removed["7_zero_amount"] += 1
+        continue
+并在 REMOVAL_REASONS 末尾追加 "7_zero_amount"。
+为什么放这个位置（分析1原方案“parse_amount 之后”不够好，已修正）：
+  · 既有剔除原因的计数优先级不变：一个既 qty<=0 又金额为 0 的行仍记在 3_qty_le_zero，
+    不会搅乱历史台账；
+  · 新计数器表达的是“本来可以保留、但金额为 0 的行”，语义最清楚；
+  · 去重在后面，零金额行不会先被去重吞掉。
+  若希望零金额优先，也可放 parse_amount 之后，但会让 3/4/5 类计数变化，回归时要额外解释差异。
+不要改 parse_amount 的 ok/empty/bad 三态：0 是合法解析结果，改成 "zero" 会让零金额被记进
+2_empty_amount，口径更乱。
+防御（可选，建议只做一层）：tools.py 的 valid_sales_rows() 加 WHERE amount_cents <> 0；
+query_metrics/daily_metrics 的 orders、qty 聚合同样加。这只防“历史缓存残留 0 行”，不是主修复；
+要么统一加、要么都不加，避免 payment_mix/top_products 与 summary 口径不一致。
+最稳妥的部署动作仍是改完 cleaning.py 后 make rebuild。
+不建议用 qty==0 代替金额判断——反馈明确说这些明细 qty 正常，问题只在金额。
+
+A.6 假设与基线影响
+KB-001 第 3 节没明列“金额为 0”剔除项，本方案从第 4 节值域定义推导：0 既不满足销售行也不满足
+退款行，契约又规定 valid_sales_rows 只数这两类。这条推导要写进 DEBUG_LOG.md。
+实验1 已确认真实数据 0 条零金额行 → 修复后 valid_sales_rows 仍为 18168，M01~M06 不变，N01 仍过。
+
+A.7 回归验证清单
+fixture 上 health/summary/daily 全部转绿；真实数据 22/22；pytest tests/ 与 eval/tests/ 全绿；
+cleaning_report.removed 多出 7_zero_amount=3。
+
+---------------------------------------------------------------------
+B. 文件名 KB-074、文件头 doc_id: KB-047 的文档
+---------------------------------------------------------------------
+
+B.1 现象与依据
+契约 :13：“doc_id 指知识库文件名开头的编号，例如 KB-013，与文件格式无关。”
+评测方知识库里文件名以 KB-074 开头、YAML 头写 doc_id: KB-047；当前服务返回 KB-047，应为 KB-074。
+
+B.2 当前代码链路（证据）
+loader.py:239-240：
+    match = _DOC_ID.match(path.name)          # _DOC_ID 在 :16 = ^(KB-\d+)
+    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
+优先级是“YAML 头 > 文件名”，头写错就整体错（实验3 已实测返回 KB-047）。
+传播链：
+- loader.py:294-300 用 doc_id 做 seen 去重；若同时存在真 KB-047 和错头 KB-074，后者会被当
+  “doc_id 重复”跳过，kb_docs 少 1；
+- index.py build_index() 的 docs_meta / texts / chunks 全用 Document.doc_id 作键；
+- retriever.py:226-237 _hit() 把 chunk.doc_id 写进返回结果。
+所以修复点只需 loader.py 一处。
+
+B.3 根因
+元数据优先级搞反：契约说文件名编号权威，代码却以 YAML 头为准，且冲突时没有告警。
+
+B.4 复现用例构造
+fixtures/kb_docid/ 从当前 knowledge_base 复制一份，再放：
+  notices/KB-074_supplier_notice.md：头写 doc_id: KB-047、status 现行，正文含独一无二短语
+    “2026 年 8 月冷库故障赔偿方案已确认，供应商信用单编号 HU-8842。”
+  notices/KB-047_real_notice.md：正常头 doc_id: KB-047，正文写另一件事（验证去重不再丢文档）。
+设 KB_DIR 指向它并 rebuild。
+修复前（红）：/api/retrieve({"query":"HU-8842 冷库故障赔偿","top_k":5}) 返回 KB-047（或 KB-074
+那份被去重丢弃）；health.kb_docs 比应有值少 1。
+修复后（绿）：返回 KB-074，两份文档都在，kb_docs 正确，kb_warnings 多一条编号不一致告警。
+编号只出现在 fixture 与题库里，代码不认识 KB-074。
+
+B.5 修复方案（建议）
+把优先级反过来：
+    file_id = match.group(1) if match else ""
+    header_id = str(meta.get("doc_id") or "").strip()
+    doc_id = file_id or header_id
+    if file_id and header_id and file_id != header_id:
+        warnings.append("文件名编号 %s 与 YAML doc_id %s 不一致，以文件名为准" % (file_id, header_id))
+要点：文件名匹配成功就以文件名为准；只有文件名没编号时才退回 YAML 头（兼容旧文件）；
+冲突告警经 Document.warnings → load_knowledge_base() → index.warnings 出现在 /api/health 的
+kb_warnings 里。不改 index.py / retriever.py；改后错头文档和真 KB-047 不再互相顶掉。
+
+B.6 回归验证清单
+fixture：doc_id=文件名编号、kb_docs=37（35+2）、有冲突告警；真实库：35 篇 /186 片段 /index_key 稳定，
+R01~R15 不退化；补一个单测覆盖“文件名编号 ≠ YAML doc_id 时以文件名为准”。
+
+---------------------------------------------------------------------
+C. 过去时点的问题没有返回当时有效的版本
+---------------------------------------------------------------------
+
+C.1 现象与依据
+knowledge_base/README.md:23：换版不删旧版，旧版改“已废止”并写现行版本；查“当时有效”看各版本生效日期。
+本地至少有三条版本链，不能只列两条：
+- KB-002 [2025-09-01, 2026-05-01) → KB-001 自 05-01；
+- KB-010 [2026-01-01, 2026-07-01) → KB-011 自 07-01；
+- KB-012 [2025-10-01, 2026-06-15) → KB-013 自 06-15。
+KB-001 这条与 5 月题直接相关：它的 effective_from=2026-05-01 正好落在“2026年5月”窗内，
+后面若传 window，会被 WINDOW_BOOST 放大（见 C.4）。
+
+C.2 当前代码链路（证据）
+- loader.py:244-263 已解析 effective_from / status / superseded_by，meta() :62-77 已导出。
+- retriever.py:100-107 用 superseded_by 建 _effective_to 与 _in_chain。
+- retriever.py:111-130 _eligible()：先看 historical；historical=True 直接 return None，
+  关闭全部时间过滤；否则 ends<=as_of 排除旧版，starts>as_of 且同链排除新版。
+  注意：它不按 status 过滤，而是按“生效区间是否覆盖 as_of”过滤。
+- retriever.py:197-202 _history_factor()：historical=True 时给有 superseded_by 的文档乘 1.6，
+  给现行版乘 0.8。
+- retriever.py:132-157 _multiplier()：WINDOW_BOOST=1.8、FUTURE_PENALTY=0.6；
+  WINDOW_BOOST 的触发条件是文档的 effective_from 落在查询窗内，不是“文档在回答这个时间段”。
+- timeparse.py:91-141 parse_time() 能解析绝对年月/区间/“今年”/“现在”；
+  _as_of():287-293 返回 min(窗口末日, today)，不是无条件取窗口末日。
+- chat 路径：planner.py 解析时间；answerer.py:174-185 把 as_of/year/historical 传给 retriever。
+  window 是 _search 的参数，默认 None；_answer_doc() 在 L325 调用时没有传 plan.window，
+  所以纯文档 chat 实际是 window=None，只有 hybrid.py 的部分路径会传 window。
+- 断点：service.py:86-93 的 /api/retrieve 只调 retriever.search(query, top_k)，
+  as_of/year/window/historical 全默认；retriever.py:250-253 于是把 as_of 定为 today，
+  historical 缺省 None 时按 wants_historical(query) 兜底（entities.py:68-71/272-274）。
+  反馈中的三个日期问句没有旧版词，historical=False，as_of=today，KB-012/KB-010 在打分前
+  就被排除（实验4 坐实）。但“以前 2026 年 5 月”这类问句带旧版词，兜底会把时间过滤全关掉，
+  这是另一个必须显式处理的边界。
+
+C.3 根因
+缺口有两层：
+1. 时间解析能力存在，却没接到公开评测使用的 /api/retrieve：as_of 缺省为 today，
+   已废止版本在打分前就被过滤掉；
+2. historical 缺省 None 时按词表兜底：带具体日期、又含“以前/旧版”的问句会被判成
+   historical=True，_eligible() 直接 return None，连 as_of 的区间过滤也一起关掉。
+但不要说成“historical 无法表达按 as_of 选版”：historical=False + as_of=过去日期，
+本身就是“放回当时有效的旧版，同时按 as_of 精确选版”。_eligible() 按区间判断，
+旧版在 ends>as_of 时自然保留，新版在 starts>as_of 且同链时自然排除。
+正确的规则是：
+- 有明确过去日期 → dated=True、historical=False，按 as_of 选版；
+- 只有“旧版/以前”且没有日期 → historical=True，放开废止过滤；
+- 两者都有 → dated 优先。
+
+C.4 修复方案（建议，分两步；第三步本轮不建议；分析1原方案已按实测修正）
+第一步：在 service.retrieve() 里接上 parse_time（而不是在 Retriever.search 里加 auto_time 参数——
+        那样 planner 与 service 会各写一套逻辑，容易改一处漏一处）。
+        首轮只传 as_of 和显式 historical，window/year 先不传：
+    from .timeparse import parse_time
+    from .entities import wants_historical
+
+    spec = parse_time(query, self.settings.today)
+    dated = bool(spec.windows) and spec.as_of is not None and spec.as_of < self.settings.today
+    historical = wants_historical(query) and not dated
+    result = self.retriever.search(
+        query, top_k=wanted,
+        as_of=spec.as_of or self.settings.today,
+        historical=historical,
+    )
+  三个关键点：
+  · **必须显式传 historical**。若只传 as_of，retriever.search 的 historical 缺省 None 会走
+    wants_historical 兜底；“以前 2026 年 5 月的规定”会把时间过滤全关掉。
+  · as_of 取窗口末日，且不超过 today（timeparse._as_of() 已是这个语义）。
+  · 首轮不要传 window/year。WINDOW_BOOST 会把“生效日落在查询窗内”的文档乘 1.8，
+    不是“版本区间覆盖 as_of”；实测会把无关文档抬上来：
+      真实库、只传 as_of：5 月 KB-012 第 1；6 月 KB-010 第 2；7 月 KB-013 第 1。
+      真实库、再传 window/year：5 月 KB-001 第 1、KB-012 第 2；
+                                6 月 KB-050 第 1、KB-023 第 2、KB-051 第 3、KB-010 第 4；
+                                7 月 KB-011 第 1、KB-013 第 2。
+    原因是 KB-001 effective_from=2026-05-01、KB-050=2026-06-22、KB-051=2026-06-15、
+    KB-023=2026-06-18 都落在查询窗内，被 1.8 倍放大。反馈只要求 gold 进 top5，
+    所以两种路径都能过，但名次会变，不能把两条路径的数字混写。
+    如果后续确实要传 window/year，必须重跑并改写 5.1 的所有名次，同时回归 R01/R08。
+  关于“时间权重分数要提高”的落点：_eligible() 是硬过滤，不是分数；WINDOW_BOOST 是
+  “生效日落在窗内”的加分，和“版本区间覆盖 as_of”不是同一个信号。对这三道题，
+  只做 eligibility（带 as_of）已经足够让 gold 进 top5，不需要预先新增常量。
+  只有隐藏题出现 gold 擦边进 top5 时，才考虑一个只在版本链内、区间覆盖 as_of 时生效的
+  小乘数（例如 1.1），并用 R01/R08 + 三个时点题做双向回归，避免把“现在版”挤下去。
+注意：service.retrieve 也被 run_tool('search_kb') 调用，live 模式的 search_kb 会一并带上
+时间语义；这是预期的，但要在 chat 回归里覆盖。
+第二步：抽公共函数 resolve_time_scope(query, today) -> (as_of, year, window, historical)
+  放在 timeparse.py 或 entities.py，让 planner 与 service 都调用，避免两处逻辑漂移。
+  注意：planner.py:196-202 对“无明确日期”的文档题会把 plan.window 填成 data_period 兜底，
+  不能直接传给检索。若决定让 window 参与，只有 spec.explicit/spec.windows 明确时才让
+  _answer_doc 传给 _search，否则保持 None；否则 service 与 chat 的窗口语义会分叉。
+  若不做这一步，就统一不传。
+  这是低风险重构，但要跑 chat 回归（R01/R08 与 6 月/7 月时点题）。
+第三步（可选，本轮不建议）：结构化时间 token。若将来发现非版本链文档的生效日期也要参与文本匹配，
+  再在 index.py:_tokens_of() 注入 effective:2026-05 之类 token 并 bump INDEX_VERSION、重新 rebuild。
+  实验4 表明当前不需要，且会把索引体积和回归面扩大。
+
+C.5 复现用例构造
+fixtures/kb_version/ 从当前 knowledge_base 复制，改退款政策版本链：
+  policies/KB-013_退款政策_v2.md：status 改为已废止、effective_from 保持 2026-06-15、
+    superseded_by: KB-090，正文仍保留 24 小时规则；
+  policies/KB-090_退款政策_v3.md：doc_id KB-090、status 现行、effective_from 2026-08-01，
+    正文写“外卖订单送达后 48 小时内提出，超过 48 小时不再受理”。
+注意：新编号必须避开真实知识库已用编号（实验5 的 KB-014 教训），且这些编号只存在于 fixture 和题库。
+题库（fixtures/questions_version.jsonl）：
+  R2-V-MAY：query“2026年5月的时候外卖订单的退款期限是多久”，gold_all=[KB-012]
+  R2-V-JUN：query“2026年6月的时候充500送多少”，gold_all=[KB-010]
+  R2-V-JUL：query“今年7月的时候外卖订单多久内可以退款”，gold_all=[KB-013]
+  R2-V-NOW：query“外卖订单多久内可以退款”，gold_all=[KB-090]
+修复前（红，fixture 已把 KB-013 改为被 KB-090 取代）：前三题 gold 不在 top5，
+R2-V-NOW 通过。
+修复后（绿，按“只传 as_of/historical”路径）：四题全过；MAY 第 1、JUN 第 2、
+R2-V-NOW 第 1。JUL 的 KB-013 与 KB-061 只差约 0.01：实验5 的一次复跑是 KB-061 第 1、
+KB-013 第 2，本次 fixture 复跑是 KB-013 第 1、KB-061 第 2（真实库 JUL 第 1）；
+所以 JUL 只断言 top5，不写死名次。
+若额外传 window/year，fixture 名次变为 MAY 第 2、JUN 第 4、JUL 第 2，仍全在 top5。
+5.1 的 C 表应断言“top5 是否通过”，或明确写“按哪条路径”；不要把 as_of-only 的
+“第 1/第 2”和 window 路径的“第 2/第 3”混在一起。
+边界情况也要进题库，但必须先定义 gold：
+  · “2026年5月到6月”是一个区间窗口（parse_time 返回 05-01..06-30），不是多窗口；
+    跨退款政策换版时，as_of=06-30 只会选 KB-013。若期望同时覆盖 5 月的 KB-012，
+    应拆成两题或使用 gold_any，并写明“按区间末日选版”。
+  · “2026年5月和6月”才是两个窗口（05-01..05-31、06-01..06-30）。
+  · “现在/目前”：as_of=today，historical=False，现行版胜出。
+  · “以前/旧版”无日期：historical=True，会放回多个旧版；要定义期望（例如最近一版），
+    或改用 gold_any。
+  · “以前 2026 年 5 月”：dated 优先，historical=False，按 as_of=05-31 选版。
+
+C.6 回归验证清单
+真实库上 R01 仍命中 KB-013、R08 仍命中 KB-011（过去版与现在版互不干扰）；M01~M06、N01 不变；
+pytest 全绿；用 Python API 打印 as_of/window/命中列表，确认 parse_time 真的被触发。
+另外补一条 chat 回归：6 月储值题应引用 KB-010，不应引用 KB-023（详见 D）。
+
+=====================================================================
+三、连带发现（不在这 5 问里，但影响隐藏题）
+=====================================================================
+
+D. “KB-023 被当成储值政策依据”与“以更新为准”误追加（answerer.py:119-126）
+D.1 现象（L357 的描述是对的，但不完整）
+实验6 的实际输出是（引文去掉加粗标记与分词插入的空格）：
+  KB-023《2026 年 618 活动方案》（2026-06-18 起生效）：2026 年 6 月 18 日当天，仅限
+  Makai Poke（S02，上海·静安）一家门店……
+  KB-010《会员储值政策 v1》（2026-01-01 起生效，已废止，已由 KB-011 取代）：
+  1. 单笔充值满 500 元，赠送 50 元。
+  两份文档口径不一致时，以生效日期更新的 KB-023 为准。
+这里有三个问题，不是只有一个：
+  (1) KB-023 被当成第一引用，回答第一段是 618 活动内容，和“充 500 送多少”无关；
+  (2) KB-010 被标成“已废止”，但 2026 年 6 月它是当时有效的储值政策；
+  (3) 追加“以 KB-023 为准”，把无关文档当成新版权威。
+D.2 根因链
+- docfacts.py:29 的 value 规则是 re.compile(r"\d")，只要求句子里有数字，
+  不要求出现问句里的 500/50；
+- expected_value_kind("……送多少") 返回 value，_doc_block 的
+  all(carries(want, c["quote"]) ...) 对 KB-023 的日期数字也返回真；
+- _candidates(require_value=True) 接受 KB-023 的句子，KB-023 候选分约 0.58、
+  KB-010 约 0.38，KB-023 排第一；
+- _doc_block 再按 (score, effective_from) 排序，KB-023 的 2026-06-18 比 KB-010 的
+  2026-01-01 新，追加条件 dates[0] > dates[1] 成立，于是写出“以 KB-023 为准”。
+D.3 修复建议（三处一起做，不能只改追加句）
+1) 候选句选择：对 value 焦点，从问句中提取业务数值（排除年份/日期数字，如 2026/6/18），
+   要求候选句至少包含一个这样的数值；或要求候选句与查询有足够的内容词重叠。
+   这样 KB-023 的日期句会被排除，KB-010 的“满 500 送 50”会留下。
+2) 追加句判断：只在两份引用确实存在 superseded_by 版本链关系（A→B 或 B→A）时追加
+   “以更新为准”；value 兜底类型直接不追加。
+3) 版本标注：version_note() 目前只读当前 meta 的 status，不读 as_of，所以 6 月题会把
+   KB-010 说成“已废止”。应给 version_note() 传入 as_of，输出“当时有效（现已废止）”
+   或按 as_of 判断后再决定是否显示。
+D.4 回归
+补一条 chat 题（run_eval.py 支持 cite_none）：
+  {"category":"chat","id":"C2-JUN","points":1,
+   "turns":[{"question":"2026年6月的时候充500送多少",
+             "checks":{"answer_type_in":["doc"],"cite_all":["KB-010"],
+                       "cite_none":["KB-023"],"numbers_all":[50],
+                       "text_none":["以 KB-023 为准"]}}]}
+这条题修复前会同时暴露“错引用”和“错追加”，比只测“以 KB-090 为准”更直接。
+本轮三个检索例子不受影响，但 chat 版本题的回答文本会受影响，建议修。
+
+E. 旧 clean.db 的复用
+E.1 事实
+service.py:38-53 rebuild(only_if_missing=True)：如果 var/clean.db 已存在，就不调用
+build_clean_db()；index 则走 load_index()，按 content_key() 判断是否重建。
+但“两者不对称”不能只说成“一个查、一个不查”，关键是缓存键不同：
+- index.json 的 content_key 含 INDEX_VERSION / CHUNKER_VERSION / TOKENIZER_VERSION
+  以及知识库文件的大小和 mtime；换知识库或改这三个算法版本会让 index 失效；
+- clean.db 的 meta 只有 cleaning_report 和 source_db 文件名，没有清洗算法版本，
+  也没有源库 hash/mtime。实测当前 clean.db 的 meta 就是：
+    source_db = pos.db
+    cleaning_report = {...}
+  所以改 cleaning.py 或替换 data/pos.db 都不会让旧 clean.db 失效。
+E.2 影响
+- 改 cleaning.py 后沿用旧 clean.db：零金额修复看起来不生效，指标仍是旧值；
+- 替换 data/pos.db 后沿用旧 clean.db：所有指标仍按旧数据算，比零金额问题更严重；
+- 换 knowledge_base/ 后 index 会自动失效并重建，clean.db 不受影响（也不应该受影响）。
+E.3 处理
+- make rebuild 会走 rebuild.py:19-22，无条件调用 build_clean_db()；build_clean_db()
+  在 cleaning.py:191-193 会先 unlink 旧库再重建。所以“每次修复后 make rebuild”是有效的，
+  只重启服务不够。
+- starter/var/ 和 starter/.cache/ 都在 .gitignore 里。如果评测方从 git 干净检出，
+  clean.db 不存在，Service 启动时会自动重建，风险主要出现在本地沿用旧 var/，
+  或打包整个工作区（包含被忽略文件）的情况。
+- 在“评测方严格按 README 先 make rebuild”的前提下，把它当作流程注意事项可以接受；
+  但不能把“不建议改 Service”当成普遍结论。若不能保证评测前一定 rebuild，建议做最小
+  版本校验：在 clean.db 的 meta 写 CLEANING_VERSION（或源库 hash/mtime），
+  rebuild(only_if_missing=True) 读出来比对，不一致就重建。这个改动很小，
+  却能避免“代码修了、评测仍看旧数据”。
+- DEBUG_LOG 与 README 要写清：make rebuild 是重建清洗表，不是重启服务；
+  并给出验证命令（例如查 meta 里的 cleaning_report 或比较 clean.db 与 pos.db 的 mtime）。
+
+F. 30 条 qty<=0 与退款行的区分
+实验1：qty<=0 有 30 条，退款 82 条且 qty 全为正。fixture 不要用负数 qty 表示退款；
+cleaning.py:129 的 qty<=0 剔除是对的，不要动。
+
+=====================================================================
+四、复现与验证的工程安排
+=====================================================================
+
+4.1 目录布局（全部新建，不碰受保护目录）
+第二轮修复代码方案/
+  第二轮修复分析1(融合后).txt（本文件）、第二轮修复分析2.txt
+  fixtures/
+    zero_amount/pos.db、var/                 ← A 类
+    kb_docid/notices/...、var/               ← B 类（从当前 KB 复制 + 2 篇）
+    kb_version/policies/...、var/            ← C 类（从当前 KB 复制 + 改版本链）
+    questions_zero.jsonl
+    questions_docid.jsonl
+    questions_version.jsonl
+    reports/{zero,docid,version}_{before,after}/、regression_public/
+kb_docid 与 kb_version 要分开：前者 kb_docs=37、后者=36；合并会让 health 断言被无关改动带偏。
+
+4.2 环境变量（config.py:63-69 已支持 DATA_DIR / KB_DIR / VAR_DIR / TODAY）
+A：DATA_DIR=fixtures/zero_amount、VAR_DIR=fixtures/zero_amount/var、KB_DIR=<真实 KB>
+B：DATA_DIR=<真实 data>、KB_DIR=fixtures/kb_docid、VAR_DIR=fixtures/kb_docid/var
+C：DATA_DIR=<真实 data>、KB_DIR=fixtures/kb_version、VAR_DIR=fixtures/kb_version/var
+每次切换后：cd starter && DATA_DIR=... VAR_DIR=... KB_DIR=... .venv/bin/python -m kbqa.rebuild
+index_path 固定在 starter/.cache/index.json（config.py:49-51），标准动作：
+  cp starter/.cache/index.json /tmp/index.real.json
+  …跑 fixture…
+  cp /tmp/index.real.json starter/.cache/index.json
+  再用真实 KB_DIR 执行一次 make rebuild，确认索引回到真实知识库。
+
+4.3 题库示例（放在 fixtures/ 下，不写进 eval/）
+A（questions_zero.jsonl）：
+  {"category":"health","id":"N2-ZERO","points":1,
+   "expect":{"valid_sales_rows":{"tol":0,"value":2}}}
+  {"category":"metrics","id":"M2-ZERO-SUM","points":1,
+   "request":{"method":"GET","path":"/api/metrics/summary",
+              "params":{"start":"2026-07-01","end":"2026-07-01"}},
+   "expect":{"net_revenue":{"tol":0.01,"value":0},"refund_amount":{"tol":0.01,"value":0},
+             "orders":{"tol":0,"value":0},"qty":{"tol":0,"value":0},
+             "aov":{"tol":0,"value":null}}}
+  {"category":"metrics","id":"M2-ZERO-DAY","points":1,
+   "request":{"method":"GET","path":"/api/metrics/daily",
+              "params":{"start":"2026-07-01","end":"2026-07-03"}},
+   "expect_days":[
+     {"date":"2026-07-01","net_revenue":{"tol":0.01,"value":0},
+      "orders":{"tol":0,"value":0},"aov":{"tol":0,"value":null}},
+     {"date":"2026-07-02","net_revenue":{"tol":0.01,"value":38},
+      "orders":{"tol":0,"value":1},"aov":{"tol":0.01,"value":38}},
+     {"date":"2026-07-03","net_revenue":{"tol":0.01,"value":-38},
+      "orders":{"tol":0,"value":0},"aov":{"tol":0,"value":null}}]}
+B（questions_docid.jsonl）：
+  {"category":"retrieval","id":"R2-DOCID","points":1,"query":"HU-8842 冷库故障赔偿",
+   "top_k":5,"results_count":5,"gold_all":["KB-074"]}
+  {"category":"health","id":"N2-KBDOCS","points":1,
+   "expect":{"kb_docs":{"tol":0,"value":37}}}
+C（questions_version.jsonl）：R2-V-MAY / R2-V-JUN / R2-V-JUL / R2-V-NOW 四条，见 C.5。
+可选 chat 题（category "version"）：
+  {"category":"version","id":"C2-V-JUL","points":1,
+   "turns":[{"question":"今年7月的时候外卖订单多久内可以退款",
+             "checks":{"answer_type_in":["doc"],"cite_all":["KB-013"],
+                       "numbers_all":[24],"text_none":["以 KB-090 为准"]}}]}
+注意：chat 题的 quotes_verbatim 会拿 --kb 指向的知识库逐字核对，所以 --kb 必须指向 kb_version。
+
+4.4 执行顺序（每类问题都跑两遍）
+  1) 改代码前：设 fixture 环境变量 → make rebuild → 启服务 →
+     python3 eval/run_eval.py --base-url http://127.0.0.1:8000 \
+        --questions fixtures/questions_xxx.jsonl [--kb <fixture KB>] --out fixtures/reports/xxx_before
+     → 保存红色报告；
+  2) 只改必要的通用逻辑，不在代码里写死编号/日期/数字；
+  3) make rebuild → 同一题库再跑 → 保存绿色报告；
+  4) 恢复真实 DATA_DIR/KB_DIR/VAR_DIR 与 .cache/index.json → make rebuild →
+     跑 eval/public_questions.jsonl 确认 22/22，跑 starter/tests 与 eval/tests；
+  5) 把 before/after 关键数字、doc_id、top5 写进 DEBUG_LOG。
+修复顺序：A → B → C → D/文档。A 先做保证指标断言可信；B 改索引键会影响 C 的文档列举；
+C 最复杂放最后便于归因。
+
+=====================================================================
+五、测试矩阵与验收标准
+=====================================================================
+
+5.1 修复前/后对照
+  A（zero_amount）
+    检查项                       修复前      修复后
+    health.valid_sales_rows      5           2
+    summary 07-01 orders/qty/aov 3/6/0.0     0/0/null
+    daily 07-01 orders/aov       3/0.0       0/null
+    daily 07-02 net/orders/aov   38/1/38     38/1/38（不变）
+    daily 07-03 net/orders/aov   -38/0/null  -38/0/null（不变）
+    cleaning_report.removed      6 项为 0    多出 7_zero_amount=3
+  B（kb_docid）
+    /api/retrieve 命中            KB-047（或丢一篇）  KB-074
+    health.kb_docs                36              37
+    kb_warnings                   可能只有重复告警   多一条编号不一致告警
+  C（kb_version，修复后按“只传 as_of/historical”路径）
+    R2-V-MAY gold=KB-012          不在 top5        第 1（top5 通过）
+    R2-V-JUN gold=KB-010          不在 top5        第 2（top5 通过）
+    R2-V-JUL gold=KB-013          不在 top5        top5 通过（与 KB-061 接近；真实库第1）
+    R2-V-NOW gold=KB-090          KB-090          第 1（不退化）
+    results_count=5               5                5
+    若额外传 window/year：MAY 第 2、JUN 第 4、JUL 第 2，仍全在 top5；
+    不要把这条路径的名次和 as_of-only 混写。
+
+5.2 真实数据/知识库回归（必须全绿）
+eval/public_questions.jsonl 22/22；M01~M06 数字不变；R01 仍命中 KB-013；R08 仍命中 KB-011；
+N01 kb_docs=35、valid_sales_rows=18168；pytest tests/ -q 与 pytest eval/tests/ -q 全过；
+health.kb_chunks 与 index_key 与修复前一致（本轮不应重新 chunk）。
+
+5.3 建议新增单测
+test_clean_zero_amount_removed（5 行 → kept=2、sales=1、refund=1、7_zero_amount=3）；
+test_doc_id_prefers_filename（临时文件头写错 → 返回文件名编号）；
+test_retrieve_past_version_as_of（两条版本链 → as_of 命中旧版、today 命中新版）；
+test_retrieve_now_unchanged（R01/R08 仍命中 KB-013/KB-011）。
+临时目录 tearDown 清理，不把 fixture 放进 knowledge_base/ 或 data/。
+
+=====================================================================
+六、交付物与提交节奏
+=====================================================================
+
+1. DEBUG_LOG.md：按第一轮格式，为 A、B、C（以及修了的话 D）各补一条，六项齐全
+   （现象/假设/验证/根因/修复/回归测试），每条写明 fixture 怎么构造、环境变量、修复前后具体数字
+   或 doc_id、report 路径。
+2. LEARNING.md：仓库根目录，一页以内，用自己的话回答三个指定问题。
+3. 按过程分次提交：建议至少 5 次——fixture+题库、A、B、C、D/文档；只有一个提交会被拒。
+4. 不要在代码里写死 KB-074、KB-090、2026-05、711 等编号/日期/数字；它们只允许出现在 fixture 和题库。
+   提交前 grep -R "KB-074\|KB-090" starter/kbqa 应为空。
+
+=====================================================================
+七、风险与执行顺序
+=====================================================================
+
+1. KB-001 第 3 节没明列“金额 0”，本方案是第 4 节值域推导；必须在 DEBUG_LOG 写成显式假设。
+2. 评测方第三份数据的脏数据组合未知；fixture 只覆盖反馈明确的三种 0 写法与三条例子，
+   修代码要按 cents==0 判断，不要按字符串匹配 "0.00"。
+3. historical 的 dated 优先规则容易漏：只传 as_of 不传 historical，“以前 2026 年 5 月”会关掉
+   时间过滤；必须按 planner.py:183-191 的规则显式传。
+4. 传 window/year 可能改变现有排名；R01/R08 必须双向回归；不确定时先只传 as_of/historical。
+5. index_path 固定，fixture 会覆盖真实索引；必须备份/恢复，最后用真实 KB rebuild 一次。
+6. 旧 clean.db 会让零金额修复“看起来没生效”；每次 make rebuild。
+7. fixture 新编号不能复用真实知识库已用编号（KB-014 教训）；KB-090 只是本地临时编号。
+8. 不要改 query_expand.py / translator：第一轮 translator_backend=None，查询扩展走 dict 热路径，
+   改它只会引入新变量。
+9. 评测方 8 道进阶题内容未知；fixture 题目是近似，若被扣分以反馈里的三个例子为准校验收敛。
+10. 截止 2026-12-11 20:00（北京时间）。建议顺序：
+    fixture+题库（红色报告）→ A → B → C → D/单测 → DEBUG_LOG/LEARNING → 分次提交。
+
+（完）

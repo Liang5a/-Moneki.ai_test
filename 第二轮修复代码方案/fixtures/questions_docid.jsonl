@@ -1,0 +1,2 @@
+{"category": "retrieval", "id": "R2-DOCID", "points": 1, "query": "HU-8842 冷库故障赔偿", "top_k": 5, "results_count": 5, "gold_all": ["KB-074"]}
+{"category": "health", "id": "N2-KBDOCS", "points": 1, "expect": {"kb_docs": {"tol": 0, "value": 37}}}

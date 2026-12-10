@@ -1,0 +1,581 @@
+第二轮代码修复方案一（已融合方案二）
+
+生成日期：2026-12-11
+依据：第二轮修复分析1(融合后).txt 的 A.5 / B.5 / C.4 / D.3，第二轮代码修复方案二.txt，
+      以及 starter/kbqa 当前源码、fixtures/questions_*.jsonl 的断言。
+性质：只给出“修改前代码 + 修改后代码”的对照方案。本文件生成/合并过程中未修改任何
+      代码文件，未修改 eval/、data/、knowledge_base/。
+
+本版相对上一版的变更：
+【吸收方案二的合理部分】
+1) A-2 防御层改用统一的 WHERE amount_cents <> 0（原逐 CASE 改 orders/qty 的写法删除），
+   并列出需要统一处理的全部查询；
+2) A 补“kept.append 自动变正确”的说明、clean_rows docstring 的可选更新，以及逐日验收
+   数字（07-02 / 07-03）；
+3) B 的取值代码改为先判空、再告警的顺序（行为不变，读起来更直观），验收补“探针第 1”；
+4) C 补 dated 优先的三条规则、时间边界用例，以及“C2-V-JUN 依赖 C-附 D”的说明；
+5) 实施顺序补三组 fixture 的具体命令，并注明复跑会覆盖 before 报告。
+【去除/修正原方案一中的不合理处】
+1) 删除 A-2 的逐 CASE SQL 写法：同一条口径散落在 CASE 里，payment_mix/top_products
+   更难统一，且与“要么统一加、要么都不加”的要求冲突；
+2) D-3 不再无条件把 plan.as_of 传给 version_note：问“旧版/以前”且没有日期时
+   as_of 就是今天，无条件传会把已废止版本误标成“当时有效”；改为只对“明确过去时点”
+   传 as_of（见 D-3 的 dated_as_of）；
+3) D-1 的注释去掉具体活动/日期/数值举例（原注释里的 618、2026/6/18、500/50），
+   改为通用表述，逻辑不变；
+4) 验收命令注明 fixtures/run_before_eval.sh 的输出目录固定为 report8_before_*，
+   after 复跑必须先改输出目录，否则会覆盖 before 红色基线。
+
+说明：
+- A / B / C 是反馈里的三类问题。
+- C 的连带项 D 单列在 C-附：它不属于三类根因，但 fixtures/questions_version_1.jsonl 的
+  C2-V-JUN 同时断言“不引用 KB-023/KB-011、不出现‘KB-023 为准’、不出现
+  ‘已废止，已由 KB-011 取代’”；只做 C 的主修复不会让这条 chat 题转绿，所以本方案把
+  D 一并给出。
+- 所有编号/日期/金额只存在于 fixture 与题库，代码片段里没有任何写死的 KB-074 / KB-090 /
+  2026-05 之类常量。
+
+=====================================================================
+A. 金额为 0 的明细被当成销售行
+=====================================================================
+
+A-1（必做，主修复）：starter/kbqa/cleaning.py
+位置 1：REMOVAL_REASONS，约 L22-L29。
+
+修改前代码：
+------------------------------------------------------------
+REMOVAL_REASONS = (
+    "1_unparseable_date",
+    "2_empty_amount",
+    "3_qty_le_zero",
+    "4_store_not_in_stores",
+    "5_product_not_in_products",
+    "6_duplicate_row",
+)
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+REMOVAL_REASONS = (
+    "1_unparseable_date",
+    "2_empty_amount",
+    "3_qty_le_zero",
+    "4_store_not_in_stores",
+    "5_product_not_in_products",
+    "6_duplicate_row",
+    "7_zero_amount",
+)
+------------------------------------------------------------
+
+位置 2：clean_rows()，约 L136-L142。插在 store/product 外键校验之后、去重之前。
+
+修改前代码：
+------------------------------------------------------------
+        product_id = normalise_id(row["product_id"])
+        if product_id not in product_ids:
+            report.removed["5_product_not_in_products"] += 1
+            continue
+        order_id = (row["order_id"] or "").strip()
+        payment = (row["payment"] or "").strip()
+        key = (order_id, day.isoformat(), store_id, product_id, qty, cents, payment)
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+        product_id = normalise_id(row["product_id"])
+        if product_id not in product_ids:
+            report.removed["5_product_not_in_products"] += 1
+            continue
+        # KB-001 §4：销售行 amount>0、退款行 amount<0；amount==0 两者都不是。
+        # parse_amount 的 "0"/"0.00"/"¥0.00" -> (0, "ok") 是合法解析结果，不能记进 2_empty_amount。
+        if cents == 0:
+            report.removed["7_zero_amount"] += 1
+            continue
+        order_id = (row["order_id"] or "").strip()
+        payment = (row["payment"] or "").strip()
+        key = (order_id, day.isoformat(), store_id, product_id, qty, cents, payment)
+------------------------------------------------------------
+
+要点：
+- 7_zero_amount 的语义是“本来可以保留、但金额为 0”的行；放在外键校验之后，一个既
+  qty<=0 又金额为 0 的行仍记在 3_qty_le_zero，既有台账数字不变；
+- 放在去重之前，零金额行不会被 seen 吞掉，也不会先被记成 6_duplicate_row；
+- 位置确定后，后面的 kept.append(key + (1 if cents < 0 else 0,)) 自动变正确：留下的行
+  要么 cents>0（销售行 is_refund=0），要么 cents<0（退款行 is_refund=1），这一行不用改；
+- 不改 parse_amount 的 ok/empty/bad 三态，不改 qty 判断：0 是合法金额，反馈中的零金额
+  行 qty 均正常；
+- 可选文案更新（不影响逻辑）：把 clean_rows 的 docstring
+      """KB-001 §3：按顺序剔除，最后按七个规范化字段去重。"""
+  改为
+      """KB-001 §3/§4：按顺序剔除，最后按七个规范化字段去重；amount==0 不计销售/退款行。"""
+
+A-2（可选防御，默认不做）：starter/kbqa/tools.py
+只在“历史 clean.db 里残留零金额行”时需要；A-1 生效并 rebuild 后不需要。
+分析文件要求：要加就统一加。若启用，下列读取 sales_clean 的地方都要加
+amount_cents <> 0（top_products 用别名 s.amount_cents）：
+valid_sales_rows、query_metrics、daily_metrics、payment_mix、top_products、
+first_sale_date、unit_price_check；
+by_store / by_store_category / compare_periods 走 query_metrics，自动受益。
+
+修改前代码（valid_sales_rows，约 L72-L73）：
+------------------------------------------------------------
+    def valid_sales_rows(self) -> int:
+        return int(self.conn.execute("SELECT COUNT(*) FROM sales_clean").fetchone()[0])
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+    def valid_sales_rows(self) -> int:
+        return int(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM sales_clean WHERE amount_cents <> 0"
+            ).fetchone()[0]
+        )
+------------------------------------------------------------
+
+修改前代码（query_metrics 的 SQL，约 L96）：
+------------------------------------------------------------
+            FROM sales_clean WHERE %s
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+            FROM sales_clean WHERE amount_cents <> 0 AND %s
+------------------------------------------------------------
+
+修改前代码（daily_metrics 的 SQL，约 L123）：
+------------------------------------------------------------
+            FROM sales_clean WHERE %s GROUP BY date
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+            FROM sales_clean WHERE amount_cents <> 0 AND %s GROUP BY date
+------------------------------------------------------------
+
+注意：
+- _where() 的返回值以 "date >= ?" / "date <= ?" 开头，不会为空，直接前插条件即可；
+- 建议本轮只做 A-1；若做 A-2 就必须做全，否则同一批数据在 summary 与
+  payment_mix/top_products 里口径不一致。
+
+A 的验收：
+- fixtures/questions_zero.jsonl：3/3 全绿，health.valid_sales_rows=2（ORD4+ORD5）；
+  07-01 orders=0/qty=0/aov=null；07-02 net=38/orders=1/aov=38；
+  07-03 net=-38/orders=0/aov=null；
+- cleaning_report.removed 多出 7_zero_amount=3；
+- 真实数据 rebuild 后 valid_sales_rows 仍为 18168，M01~M06、N01、公开 22/22 不退。
+
+=====================================================================
+B. 文件名编号与 YAML doc_id 冲突（文件名 KB-074 / 头写 KB-047）
+=====================================================================
+
+B-1（必做）：starter/kbqa/loader.py，load_document()，约 L239-L242。
+
+修改前代码：
+------------------------------------------------------------
+    match = _DOC_ID.match(path.name)
+    doc_id = str(meta.get("doc_id") or (match.group(1) if match else "")).strip()
+    if not doc_id:
+        return None
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+    match = _DOC_ID.match(path.name)
+    # 契约：doc_id 是知识库文件名开头的编号，与文件格式无关。
+    # YAML 头只在文件名没有编号时兜底；两者冲突时以文件名为准并留告警。
+    file_id = match.group(1) if match else ""
+    header_id = str(meta.get("doc_id") or "").strip()
+    doc_id = file_id or header_id
+    if not doc_id:
+        return None
+    if file_id and header_id and file_id != header_id:
+        warnings.append(
+            "文件名编号 %s 与 YAML doc_id %s 不一致，以文件名为准"
+            % (file_id, header_id)
+        )
+------------------------------------------------------------
+
+要点：
+- 文件名匹配成功（file_id 非空）就以文件名为准；只有文件名没有 KB 编号时才退回 YAML 头
+  （兼容旧文件）；两者都没有才返回 None（与原逻辑一致）；
+- warnings 是 load_document() 开头（约 L222）已定义的列表，会被 load_knowledge_base()
+  汇总到 index.warnings，最终出现在 /api/health 的 kb_warnings；
+- 不改 index.py / retriever.py：docs_meta、chunks、Hit.doc_id 都来自 Document.doc_id，
+  源头修正后自动正确；
+- load_knowledge_base() 的 seen 去重（约 L294-L300）用修正后的 doc_id，错头文档不再和
+  真 KB-047 互相顶掉。
+
+B 的验收：
+- fixtures/questions_docid.jsonl：2/2 全绿，R2-DOCID 命中 KB-074（探针为第 1），
+  N2-KBDOCS 的 kb_docs=37；
+- health.kb_warnings 出现“文件名编号 KB-074 与 YAML doc_id KB-047 不一致，以文件名为准”；
+- 真实知识库 rebuild 后 kb_docs=35、kb_chunks=186、R01~R15 不退化。
+
+=====================================================================
+C. 过去时点的问题没有返回当时有效的版本
+=====================================================================
+
+C-1（必做，主修复）：starter/kbqa/service.py，imports 与 retrieve()。
+
+位置 1：imports，约 L9-L23。
+
+修改前代码：
+------------------------------------------------------------
+from .entities import Catalog
+from .index import load_index
+from .live import LiveEngine
+from .llm import LLMClient, LLMError
+from .planner import Planner
+from .retriever import Retriever
+from .sessions import SessionStore
+from .toolspec import TOOL_NAMES, TOOLS
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+from .entities import Catalog, wants_historical
+from .index import load_index
+from .live import LiveEngine
+from .llm import LLMClient, LLMError
+from .planner import Planner
+from .retriever import Retriever
+from .sessions import SessionStore
+from .timeparse import parse_time
+from .toolspec import TOOL_NAMES, TOOLS
+------------------------------------------------------------
+
+位置 2：retrieve()，约 L86-L93。
+
+修改前代码：
+------------------------------------------------------------
+    def retrieve(self, query: str, top_k: int = 5) -> dict:
+        """契约 §4：片段够就恰好给 top_k 条，不够才少给。
+
+        `top_k` 大于索引里的片段总数时按总数封顶——这正是契约允许少给的那种情况。
+        """
+        wanted = max(1, min(int(top_k or 5), len(self.index.chunks) or 1))
+        result = self.retriever.search(query or "", top_k=wanted)
+        return {"results": [hit.as_result() for hit in result.hits]}
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+    def retrieve(self, query: str, top_k: int = 5) -> dict:
+        """契约 §4：片段够就恰好给 top_k 条，不够才少给。
+
+        `top_k` 大于索引里的片段总数时按总数封顶——这正是契约允许少给的那种情况。
+
+        /api/retrieve 没有规划器，问句里的时间在这里解析：
+        有明确过去日期 -> 按 as_of 选当时有效的版本（dated 优先）；
+        只有“以前/旧版”且无日期 -> historical=True，放开废止过滤。
+        """
+        wanted = max(1, min(int(top_k or 5), len(self.index.chunks) or 1))
+        text = query or ""
+        spec = parse_time(text, self.settings.today)
+        dated = (
+            bool(spec.windows)
+            and spec.as_of is not None
+            and spec.as_of < self.settings.today
+        )
+        historical = wants_historical(text) and not dated
+        result = self.retriever.search(
+            text,
+            top_k=wanted,
+            as_of=spec.as_of or self.settings.today,
+            historical=historical,  # 必须显式传，不能让 None 走 wants_historical 兜底
+        )
+        return {"results": [hit.as_result() for hit in result.hits]}
+------------------------------------------------------------
+
+要点（与分析 C.4 一致）：
+- 必须显式传 historical。只传 as_of 时 historical 仍是 None，retriever 会按
+  wants_historical(query) 兜底；“以前 2026 年 5 月”这类问句会被判成 historical=True，
+  _eligible() 直接 return None，连区间过滤也一并关掉。dated 优先规则：
+  · 有明确过去日期 -> dated=True、historical=False，按 as_of 选版；
+  · 只有“旧版/以前”且无日期 -> historical=True，放开废止过滤；
+  · 两者都有 -> dated 优先。
+- as_of 由 timeparse._as_of() 给出，语义是 min(窗口末日, today)，不要再取 max。
+- 首轮只传 as_of 与 historical，不传 window/year。WINDOW_BOOST 把“生效日落在查询窗内”
+  的文档乘 1.8，不是“版本区间覆盖 as_of”；实测传 window 会把 KB-001/KB-050/KB-023/KB-051
+  抬上来，虽然 gold 仍进 top5，但名次会变，没必要，也不要把两条路径的名次混写。
+- 不改 tokenizer.py / index.py / retriever.py：版本区间过滤已经在 _eligible() 里，
+  只要 as_of 正确，旧版自然保留、新版自然排除；不需要新增 BM25 权重常量或时间 token。
+- service.retrieve 也被 run_tool("search_kb") 调用，live 模式的 search_kb 一并带上时间语义。
+
+C 的验收（检索四题 + chat）：
+- R2-V-MAY 命中 KB-012（探针第 1）；R2-V-JUN 命中 KB-010（第 2）；R2-V-JUL 命中 KB-013
+  （与 KB-061 分数接近，只断言 top5，不写名次）；R2-V-NOW 命中 KB-090；
+- C2-V-JUL 引用 KB-013、数字 24；
+- 注意：C2-V-JUN（引用 KB-010、不引用 KB-011/KB-023、文本不含“KB-023 为准”和
+  “已废止，已由 KB-011 取代”）还要靠 C-附的 D-1/D-2/D-3，只改 C-1 时它仍会红；
+- 真实库 R01 仍命中 KB-013、R08 仍命中 KB-011；M01~M06、N01 不变；pytest 全绿。
+
+边界（题库若扩展必须先定义 gold）：
+- “2026年5月到6月”是一个区间窗口（as_of=06-30），跨换版时只选区间末有效的那一版；
+- “2026年5月和6月”才是两个窗口（05-01..05-31、06-01..06-30）；
+- “现在/目前”：as_of=today、historical=False，现行版胜出；
+- “以前/旧版”无日期：historical=True，会放回多个旧版，需要定义“最近一版”或 gold_any；
+- “以前 2026 年 5 月”：dated 优先，historical=False，按 as_of=05-31 选版。
+
+---------------------------------------------------------------------
+C-附（D）：chat 版本题的错引用、错标注与错追加
+---------------------------------------------------------------------
+必要性：fixtures/questions_version_1.jsonl 的 C2-V-JUN 断言 cite_none=["KB-011","KB-023"]、
+text_none=["KB-023 为准", "已废止，已由KB-011取代"]。只做 C-1 后这条仍是红的。
+下面三处必须一起改，不能只改追加句。
+
+D-1：starter/kbqa/answerer.py，imports 与候选句过滤。
+
+修改前代码（约 L3-L7）：
+------------------------------------------------------------
+from __future__ import annotations
+
+import time
+from datetime import date
+from typing import Optional
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+from __future__ import annotations
+
+import re
+import time
+from datetime import date
+from typing import Optional
+------------------------------------------------------------
+
+修改前代码（_candidates() 结尾，约 L145-L157）：
+------------------------------------------------------------
+            for score, unit in ranked:
+                candidates.append(
+                    {
+                        "score": score * (max(hit.score, 0.0) / top_score) ** 0.5 * estimate_penalty,
+                        "raw": score,
+                        "doc_id": hit.doc_id,
+                        "meta": meta,
+                        "unit": unit,
+                        "sentence": unit.text,
+                        "effective_from": meta.get("effective_from") or "",
+                    }
+                )
+        return candidates
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+            for score, unit in ranked:
+                # 问“多少”但焦点只是 value 兜底时，日期里的数字不能冒充业务数值，
+                # 否则活动通知会挤掉真正的政策文档。
+                if (
+                    require_value
+                    and self._wants_business_number(plan)
+                    and not self._has_business_number(plan.standalone, unit.text)
+                ):
+                    continue
+                candidates.append(
+                    {
+                        "score": score * (max(hit.score, 0.0) / top_score) ** 0.5 * estimate_penalty,
+                        "raw": score,
+                        "doc_id": hit.doc_id,
+                        "meta": meta,
+                        "unit": unit,
+                        "sentence": unit.text,
+                        "effective_from": meta.get("effective_from") or "",
+                    }
+                )
+        return candidates
+
+    @staticmethod
+    def _wants_business_number(plan: Plan) -> bool:
+        try:
+            return expected_value_kind(plan.standalone) == "value"
+        except Exception:
+            return False
+
+    @staticmethod
+    def _business_numbers(text: str) -> set[str]:
+        # 先去掉日期/年份，再取数：业务数值保留，日期里的数字排除。
+        cleaned = re.sub(r"20\d{2}\s*[-/年]\s*\d{1,2}\s*[-/月]\s*\d{1,2}\s*[日号]?", " ", text)
+        cleaned = re.sub(r"20\d{2}\s*年", " ", cleaned)
+        cleaned = re.sub(r"\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?", " ", cleaned)
+        return {m.group(0) for m in re.finditer(r"\d+(?:\.\d+)?", cleaned)}
+
+    @classmethod
+    def _has_business_number(cls, question: str, sentence: str) -> bool:
+        wanted = cls._business_numbers(question)
+        return bool(wanted & set(re.findall(r"\d+(?:\.\d+)?", sentence)))
+------------------------------------------------------------
+
+要点：
+- 过滤只作用于 require_value=True 的第一轮候选；第一轮全被过滤掉时，_doc_block 仍会回退
+  到 require_value=False，不会把回答卡死；
+- 日期/年份先剔除再取数，日期里的数字不再满足 value 焦点；
+- 逻辑不写死任何具体活动名或数值，规则对同类问句通用。
+
+D-2：starter/kbqa/answerer.py，_doc_block() 的追加句，约 L119-L126。
+
+修改前代码：
+------------------------------------------------------------
+        want = expected_value_kind(plan.standalone)
+        if len(citations) > 1 and want and all(carries(want, c["quote"]) for c in citations):
+            dates = [
+                self.retriever.index.docs_meta.get(cited["doc_id"], {}).get("effective_from") or ""
+                for cited in citations
+            ]
+            if dates[0] and dates[1] and dates[0] > dates[1]:
+                lines.append("两份文档口径不一致时，以生效日期更新的 %s 为准。" % citations[0]["doc_id"])
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+        want = expected_value_kind(plan.standalone)
+        # value 是“说不清是钱还是件数”的兜底，不能拿它当“两版口径冲突”的依据；
+        # 只有两份文档确实在同一条 superseded_by 版本链上，才说“以更新为准”。
+        if len(citations) > 1 and want and want != "value" \
+                and all(carries(want, c["quote"]) for c in citations):
+            first_id, second_id = citations[0]["doc_id"], citations[1]["doc_id"]
+            first_meta = self.retriever.index.docs_meta.get(first_id, {})
+            second_meta = self.retriever.index.docs_meta.get(second_id, {})
+            related = (
+                first_meta.get("superseded_by") == second_id
+                or second_meta.get("superseded_by") == first_id
+            )
+            dates = [first_meta.get("effective_from") or "", second_meta.get("effective_from") or ""]
+            if related and dates[0] and dates[1] and dates[0] > dates[1]:
+                lines.append("两份文档口径不一致时，以生效日期更新的 %s 为准。" % first_id)
+------------------------------------------------------------
+
+D-3：版本标注按 as_of 判断。starter/kbqa/docfacts.py 的 version_note()。
+
+修改前代码（imports，约 L3-L6）：
+------------------------------------------------------------
+from __future__ import annotations
+
+import re
+from typing import Optional
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+from __future__ import annotations
+
+import re
+from datetime import date
+from typing import Optional
+------------------------------------------------------------
+
+修改前代码（约 L276-L285）：
+------------------------------------------------------------
+    def version_note(self, meta: dict) -> str:
+        status = meta.get("status") or ""
+        parts = []
+        if meta.get("effective_from"):
+            parts.append("%s 起生效" % meta["effective_from"])
+        if status and status != "现行":
+            parts.append(status)
+            if meta.get("superseded_by"):
+                parts.append("已由 %s 取代" % meta["superseded_by"])
+        return "（%s）" % "，".join(parts) if parts else ""
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+    def version_note(self, meta: dict, as_of: Optional[date] = None) -> str:
+        status = meta.get("status") or ""
+        parts = []
+        effective_from = meta.get("effective_from") or ""
+        if effective_from:
+            parts.append("%s 起生效" % effective_from)
+        if status and status != "现行":
+            if as_of is not None and effective_from and as_of.isoformat() >= effective_from:
+                # 问句所指的时点上这一版有效：只说“当时有效 + 现行版是谁”，
+                # 不再用今天的状态去误导。
+                parts.append("当时有效")
+                if meta.get("superseded_by"):
+                    parts.append("现行版为 %s" % meta["superseded_by"])
+            else:
+                parts.append(status)
+                if meta.get("superseded_by"):
+                    parts.append("已由 %s 取代" % meta["superseded_by"])
+        return "（%s）" % "，".join(parts) if parts else ""
+------------------------------------------------------------
+
+修改前代码（answerer.py 约 L79-L82，循环前）：
+------------------------------------------------------------
+        best_score = candidates[0]["raw"] if candidates else 0.0
+        query_terms = set(content_tokens(plan.search_query))
+        best = candidates[0]["score"] if candidates else 0.0
+        for candidate in candidates:
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+        best_score = candidates[0]["raw"] if candidates else 0.0
+        query_terms = set(content_tokens(plan.search_query))
+        best = candidates[0]["score"] if candidates else 0.0
+        # 只有“明确过去时点”才把 as_of 传给版本标注：问“旧版/以前”且没有日期时
+        # as_of 就是今天，传进去会把已废止版本误写成“当时有效”。
+        dated_as_of = plan.as_of if plan.as_of and plan.as_of < self.today else None
+        for candidate in candidates:
+------------------------------------------------------------
+
+修改前代码（answerer.py 约 L99-L107 的调用）：
+------------------------------------------------------------
+            lines.append(
+                "%s《%s》%s：%s"
+                % (
+                    candidate["doc_id"],
+                    candidate["meta"].get("title", ""),
+                    self.facts.version_note(candidate["meta"]),
+                    self.facts.render(candidate["doc_id"], unit.text),
+                )
+            )
+------------------------------------------------------------
+
+修改后代码：
+------------------------------------------------------------
+            lines.append(
+                "%s《%s》%s：%s"
+                % (
+                    candidate["doc_id"],
+                    candidate["meta"].get("title", ""),
+                    self.facts.version_note(candidate["meta"], dated_as_of),
+                    self.facts.render(candidate["doc_id"], unit.text),
+                )
+            )
+------------------------------------------------------------
+
+要点：
+- 只对“明确过去时点”（plan.as_of < today）传 as_of；问“旧版/以前”且无日期时 as_of
+  是 today，不传，保持“已废止，已由 X 取代”的原标注，避免误标“当时有效”；
+- version_note 内部仍用 effective_from 兜底判断，避免把 as_of 之后才生效的文档说成
+  当时有效；
+- hybrid.py 里四处 version_note(meta) 调用不传 as_of，行为不变。
+
+D 的验收：
+- C2-V-JUL 保持绿：引用 KB-013、答 24 小时；
+- C2-V-JUN 转绿：引用 KB-010、不引用 KB-011/KB-023、答 50、回答里不出现
+  “KB-023 为准”和“已废止，已由KB-011取代”；
+- 真实库 R01/R08 与公开 22/22 不退。
+
+=====================================================================
+实施顺序与注意事项
+=====================================================================
+
+1) 顺序：A（cleaning.py）→ B（loader.py）→ C（service.py）→ C-附/D（answerer.py + docfacts.py）。
+   每改一类先 make rebuild，跑对应 fixture 题库，再跑公开 22/22 回归。
+2) 每次 rebuild 前按 fixtures/run_before_eval.sh 的做法备份/恢复 starter/.cache/index.json；
+   改完 cleaning.py 必须 rebuild，只重启服务会复用旧 var/clean.db（分析 E 节）。
+3) 三组 fixture 命令（修复后的 after 复跑）：
+     bash "第二轮修复代码方案/fixtures/run_before_eval.sh" zero_amount
+     bash "第二轮修复代码方案/fixtures/run_before_eval.sh" kb_docid
+     bash "第二轮修复代码方案/fixtures/run_before_eval.sh" kb_version
+   注意：脚本里的报告目录固定为 debug_log/report8_before_*，after 复跑前先把这三处改成
+   report8_after_*（或另存一份脚本），否则会覆盖 before 红色基线。
+4) 不要改 tokenizer.py / index.py / retriever.py 的 BM25 词权重；本轮不需要新增加分常量。
+5) 不要把 fixture 里的编号、日期、金额写进 starter/kbqa 代码；提交前
+   grep -R "KB-074\|KB-090" starter/kbqa 应为空。
+6) 本文件是方案，不是已实施修改；实际改动后需补 DEBUG_LOG 的 A/B/C/D 记录与仓库根目录的
+   LEARNING.md（要求见第一轮测试反馈和第二轮要求.txt）。

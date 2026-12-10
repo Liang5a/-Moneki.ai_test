@@ -1,0 +1,6 @@
+{"category": "retrieval", "id": "R2-V-MAY", "points": 1, "query": "2026年5月的时候外卖订单的退款期限是多久", "top_k": 5, "results_count": 5, "gold_all": ["KB-012"]}
+{"category": "retrieval", "id": "R2-V-JUN", "points": 1, "query": "2026年6月的时候充500送多少", "top_k": 5, "results_count": 5, "gold_all": ["KB-010"]}
+{"category": "retrieval", "id": "R2-V-JUL", "points": 1, "query": "今年7月的时候外卖订单多久内可以退款", "top_k": 5, "results_count": 5, "gold_all": ["KB-013"]}
+{"category": "retrieval", "id": "R2-V-NOW", "points": 1, "query": "外卖订单多久内可以退款", "top_k": 5, "results_count": 5, "gold_all": ["KB-090"]}
+{"category": "version", "id": "C2-V-JUL", "points": 1, "turns": [{"question": "今年7月的时候外卖订单多久内可以退款", "checks": {"answer_type_in": ["doc"], "cite_all": ["KB-013"], "numbers_all": [24]}}]}
+{"category": "version", "id": "C2-V-JUN", "points": 1, "turns": [{"question": "2026年6月的时候充500送多少", "checks": {"answer_type_in": ["doc"], "cite_all": ["KB-010"], "cite_none": ["KB-011", "KB-023"], "numbers_all": [50], "text_none": ["KB-023 为准", "已废止，已由KB-011取代"]}}]}

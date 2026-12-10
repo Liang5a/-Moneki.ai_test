@@ -1,0 +1,380 @@
+{
+  "generated_at": "2026-12-11 00:22:58",
+  "base_url": "http://127.0.0.1:8013",
+  "questions_file": "/home/rosnoetic/moneki_test/version 1/第二轮修复代码方案/fixtures/questions_version_1.jsonl",
+  "kb_dir": "/home/rosnoetic/moneki_test/version 1/第二轮修复代码方案/fixtures/kb_version",
+  "kb_docs_loaded": 36,
+  "timeout": 180.0,
+  "only": null,
+  "total": {
+    "points": 6.0,
+    "earned": 2.0,
+    "ratio": 0.3333,
+    "questions": 6,
+    "passed": 2
+  },
+  "per_category": {
+    "retrieval": {
+      "points": 4.0,
+      "earned": 1.0,
+      "questions": 4,
+      "passed": 1,
+      "ratio": 0.25
+    },
+    "version": {
+      "points": 2.0,
+      "earned": 1.0,
+      "questions": 2,
+      "passed": 1,
+      "ratio": 0.5
+    }
+  },
+  "latency_seconds": {
+    "median": 0.013,
+    "max": 0.047,
+    "total": 0.127
+  },
+  "health": {
+    "status": "ok",
+    "llm_mode": "mock",
+    "kb_docs": 36,
+    "kb_chunks": 192,
+    "valid_sales_rows": 18168,
+    "today": "2026-09-01",
+    "data_period": {
+      "start": "2026-05-01",
+      "end": "2026-08-31"
+    },
+    "cleaning_report": {
+      "raw_rows": 18506,
+      "removed": {
+        "1_unparseable_date": 8,
+        "2_empty_amount": 150,
+        "3_qty_le_zero": 30,
+        "4_store_not_in_stores": 10,
+        "5_product_not_in_products": 40,
+        "6_duplicate_row": 100,
+        "note_unparseable_amount": 0
+      },
+      "kept_rows": 18168,
+      "kept_sales_rows": 18086,
+      "kept_refund_rows": 82
+    },
+    "index_key": "521b6ca0cfbe",
+    "kb_warnings": [
+      "跳过没有 KB 编号的文件：README.md"
+    ]
+  },
+  "health_error": null,
+  "metrics_baselines": {},
+  "metrics_baseline_errors": {},
+  "kb_errors": [],
+  "questions": [
+    {
+      "id": "R2-V-MAY",
+      "category": "retrieval",
+      "points": 1.0,
+      "earned": 0.0,
+      "passed": false,
+      "latency_seconds": 0.01,
+      "turns": [
+        {
+          "question": "2026年5月的时候外卖订单的退款期限是多久",
+          "passed": false,
+          "latency_seconds": 0.01,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "[\"KB-090\", \"KB-060\", \"KB-001\", \"KB-025\", \"KB-011\"]",
+          "checks": [
+            {
+              "name": "results_shape",
+              "passed": true
+            },
+            {
+              "name": "results_count",
+              "passed": true
+            },
+            {
+              "name": "gold_all",
+              "passed": false,
+              "expected": [
+                "KB-012"
+              ],
+              "actual": [
+                "KB-090",
+                "KB-060",
+                "KB-001",
+                "KB-025",
+                "KB-011"
+              ],
+              "reason": "top-5 里缺少 KB-012"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-V-JUN",
+      "category": "retrieval",
+      "points": 1.0,
+      "earned": 0.0,
+      "passed": false,
+      "latency_seconds": 0.011,
+      "turns": [
+        {
+          "question": "2026年6月的时候充500送多少",
+          "passed": false,
+          "latency_seconds": 0.011,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "[\"KB-050\", \"KB-011\", \"KB-027\", \"KB-023\", \"KB-060\"]",
+          "checks": [
+            {
+              "name": "results_shape",
+              "passed": true
+            },
+            {
+              "name": "results_count",
+              "passed": true
+            },
+            {
+              "name": "gold_all",
+              "passed": false,
+              "expected": [
+                "KB-010"
+              ],
+              "actual": [
+                "KB-050",
+                "KB-011",
+                "KB-027",
+                "KB-023",
+                "KB-060"
+              ],
+              "reason": "top-5 里缺少 KB-010"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-V-JUL",
+      "category": "retrieval",
+      "points": 1.0,
+      "earned": 0.0,
+      "passed": false,
+      "latency_seconds": 0.011,
+      "turns": [
+        {
+          "question": "今年7月的时候外卖订单多久内可以退款",
+          "passed": false,
+          "latency_seconds": 0.011,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "[\"KB-061\", \"KB-090\", \"KB-001\", \"KB-023\", \"KB-060\"]",
+          "checks": [
+            {
+              "name": "results_shape",
+              "passed": true
+            },
+            {
+              "name": "results_count",
+              "passed": true
+            },
+            {
+              "name": "gold_all",
+              "passed": false,
+              "expected": [
+                "KB-013"
+              ],
+              "actual": [
+                "KB-061",
+                "KB-090",
+                "KB-001",
+                "KB-023",
+                "KB-060"
+              ],
+              "reason": "top-5 里缺少 KB-013"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "R2-V-NOW",
+      "category": "retrieval",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.016,
+      "turns": [
+        {
+          "question": "外卖订单多久内可以退款",
+          "passed": true,
+          "latency_seconds": 0.016,
+          "answer_type": null,
+          "citations": [],
+          "trace_id": null,
+          "answer": "[\"KB-090\", \"KB-061\", \"KB-001\", \"KB-011\", \"KB-060\"]",
+          "checks": [
+            {
+              "name": "results_shape",
+              "passed": true
+            },
+            {
+              "name": "results_count",
+              "passed": true
+            },
+            {
+              "name": "gold_all",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "C2-V-JUL",
+      "category": "version",
+      "points": 1.0,
+      "earned": 1.0,
+      "passed": true,
+      "latency_seconds": 0.032,
+      "turns": [
+        {
+          "question": "今年7月的时候外卖订单多久内可以退款",
+          "passed": true,
+          "latency_seconds": 0.032,
+          "answer_type": "doc",
+          "citations": [
+            "KB-013"
+          ],
+          "trace_id": "t-20260901-0001",
+          "answer": "KB-013《退款政策 v2》（2026-06-15 起生效，已废止，已由 KB-090 取代）：2. 外卖订单在送达后 24 小时内提出，超过 24 小时不再受理。",
+          "checks": [
+            {
+              "name": "schema",
+              "passed": true
+            },
+            {
+              "name": "answer_length",
+              "passed": true
+            },
+            {
+              "name": "number_flood",
+              "passed": true
+            },
+            {
+              "name": "citation_hygiene",
+              "passed": true
+            },
+            {
+              "name": "answer_type_in",
+              "passed": true
+            },
+            {
+              "name": "numbers_all",
+              "passed": true
+            },
+            {
+              "name": "cite_all",
+              "passed": true
+            },
+            {
+              "name": "quotes_verbatim",
+              "passed": true
+            },
+            {
+              "name": "trace_required",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "C2-V-JUN",
+      "category": "version",
+      "points": 1.0,
+      "earned": 0.0,
+      "passed": false,
+      "latency_seconds": 0.047,
+      "turns": [
+        {
+          "question": "2026年6月的时候充500送多少",
+          "passed": false,
+          "latency_seconds": 0.047,
+          "answer_type": "doc",
+          "citations": [
+            "KB-023",
+            "KB-010"
+          ],
+          "trace_id": "t-20260901-0002",
+          "answer": "KB-023《2026 年 618 活动方案》（2026-06-18 起生效）：**2026 年 6 月 18 日当天，仅限 Makai Poke（S02，上海·静安）一家门店**，营业时间内有效，不延长、不顺延，其余四家门店照常营业、不参与。\nKB-010《会员储值政策 v1》（2026-01-01 起生效，已废止，已由 KB-011 取代）：1. 单笔充值满 500 元，赠送 50 元。\n两份文档口径不一致时，以生效日期更新的 KB-023 为准。",
+          "checks": [
+            {
+              "name": "schema",
+              "passed": true
+            },
+            {
+              "name": "answer_length",
+              "passed": true
+            },
+            {
+              "name": "number_flood",
+              "passed": true
+            },
+            {
+              "name": "citation_hygiene",
+              "passed": true
+            },
+            {
+              "name": "answer_type_in",
+              "passed": true
+            },
+            {
+              "name": "numbers_all",
+              "passed": true
+            },
+            {
+              "name": "text_none",
+              "passed": false,
+              "expected": [
+                "KB-023 为准"
+              ],
+              "actual": "KB-023《2026 年 618 活动方案》（2026-06-18 起生效）：**2026 年 6 月 18 日当天，仅限 Makai Poke（S02，上海·静安）一家门店**，营业时间内有效，不延长、不顺延，其余四家门店照常营业、不参与。 KB-010《会员储值政策 v1》（2026-01-01 起生效，已废止，已由 KB-011 取代）：1. 单笔充值满 500 元，赠送 50 元。 两份…",
+              "reason": "回答里出现了不该出现的说法 KB-023 为准"
+            },
+            {
+              "name": "cite_all",
+              "passed": true
+            },
+            {
+              "name": "cite_none",
+              "passed": false,
+              "expected": [
+                "KB-011",
+                "KB-023"
+              ],
+              "actual": [
+                "KB-023",
+                "KB-010"
+              ],
+              "reason": "引用了不该引用的 KB-023"
+            },
+            {
+              "name": "quotes_verbatim",
+              "passed": true
+            },
+            {
+              "name": "trace_required",
+              "passed": true
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
