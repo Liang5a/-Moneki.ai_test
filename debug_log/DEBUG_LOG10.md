@@ -181,9 +181,4 @@ CodeBuddy、Qoder CN
 
 **关键**：
 1. 审核AI生成的修改方案，审核无误后允许AI修改；
-2. 开始时 `.cache/index.json` 不存在，先跑真实 rebuild 生成并备份，再跑 fixture；
-   运行脚本用 `trap` 在退出时恢复索引；
-
-
-C-1 完成后仍需 `make rebuild` 再复跑 version 题库；复跑前把输出目录从
-`report8_before_*` 改成新的 after 目录（或另存脚本），避免覆盖红色基线。
+2. 先 rebuild 重建，再跑 fixture 中的测试脚本。

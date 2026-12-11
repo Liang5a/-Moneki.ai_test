@@ -255,10 +255,6 @@ D 完成后，C2-V-JUN 的断言应满足：`cite_all=[KB-010]`、`cite_none=[KB
 CodeBuddy、Qoder CN
 
 **关键**：
+**关键**：
 1. 审核AI生成的修改方案，审核无误后允许AI修改；
-2. 开始时 `.cache/index.json` 不存在，先跑真实 rebuild 生成并备份，再跑 fixture；
-   运行脚本用 `trap` 在退出时恢复索引；
-
-
-D 完成后复跑 version 题库，目标 6/6；再跑公开 22/22 确认无回归。复跑前把输出目录从
-`report8_before_*` 改成新的 after 目录（或另存脚本），避免覆盖红色基线。
+2. 先 rebuild 重建，再跑 fixture 中的测试脚本。
